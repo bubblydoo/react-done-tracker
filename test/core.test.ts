@@ -519,4 +519,268 @@ suite("Core Tests", () => {
     pendingChild.signalDone();
     expect(parent.done).toBe(true);
   });
+
+  suite("aborting errored children", () => {
+    test("errored child aborts while remaining child is done -> parent resets and becomes done", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const doneChild = new LeafDoneTracker("DoneChild");
+      const erroredChild = new LeafDoneTracker("ErroredChild");
+
+      const events: string[] = [];
+      parent.addEventListener("reset", () => events.push("reset"));
+      parent.addEventListener("done", () => events.push("done"));
+      parent.addEventListener("error", () => events.push("error"));
+
+      parent.add(doneChild);
+      parent.add(erroredChild);
+
+      doneChild.signalDone();
+      const err = new Error("boom");
+      erroredChild.signalError(err);
+
+      expect(parent.errored).toBe(true);
+      expect(parent.error).toBe(err);
+      expect(parent.errorSource).toBe(erroredChild);
+      expect(parent.done).toBe(false);
+
+      erroredChild.abort();
+
+      expect(parent.errored).toBe(false);
+      expect(parent.error).toBeNull();
+      expect(parent.errorSource).toBeUndefined();
+      expect(parent.done).toBe(true);
+      expect(events).toEqual(["error", "reset", "done"]);
+    });
+
+    test("errored child aborts while remaining child is pending -> parent resets to pending then becomes done", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const pendingChild = new LeafDoneTracker("PendingChild");
+      const erroredChild = new LeafDoneTracker("ErroredChild");
+
+      const events: string[] = [];
+      parent.addEventListener("reset", () => events.push("reset"));
+      parent.addEventListener("done", () => events.push("done"));
+      parent.addEventListener("error", () => events.push("error"));
+
+      parent.add(pendingChild);
+      parent.add(erroredChild);
+
+      const err = new Error("boom");
+      erroredChild.signalError(err);
+      expect(parent.errored).toBe(true);
+
+      erroredChild.abort();
+
+      expect(parent.errored).toBe(false);
+      expect(parent.error).toBeNull();
+      expect(parent.errorSource).toBeUndefined();
+      expect(parent.done).toBe(false);
+      expect(events).toEqual(["error", "reset"]);
+
+      pendingChild.signalDone();
+
+      expect(parent.done).toBe(true);
+      expect(parent.errored).toBe(false);
+      expect(events).toEqual(["error", "reset", "done"]);
+    });
+
+    test("errored child aborts when no children remain -> parent resets and becomes done unless skipped", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const erroredChild = new LeafDoneTracker("ErroredChild");
+
+      parent.add(erroredChild);
+      erroredChild.signalError(new Error("boom"));
+      expect(parent.errored).toBe(true);
+
+      erroredChild.abort();
+
+      expect(parent.errored).toBe(false);
+      expect(parent.error).toBeNull();
+      expect(parent.errorSource).toBeUndefined();
+      expect(parent.done).toBe(true);
+
+      // When skipped, parent resets to pending and stays not done until unskipped
+      const skippedParent = new NodeDoneTracker("SkippedParent");
+      const erroredChild2 = new LeafDoneTracker("ErroredChild2");
+
+      skippedParent.add(erroredChild2);
+      erroredChild2.signalError(new Error("boom 2"));
+      expect(skippedParent.errored).toBe(true);
+
+      skippedParent.skip = true;
+      erroredChild2.abort();
+
+      expect(skippedParent.errored).toBe(false);
+      expect(skippedParent.error).toBeNull();
+      expect(skippedParent.errorSource).toBeUndefined();
+      expect(skippedParent.done).toBe(false);
+
+      skippedParent.skip = false;
+      skippedParent.checkAndDispatchState();
+      expect(skippedParent.done).toBe(true);
+    });
+
+    test("errored child aborts while another sibling is also errored -> parent transitions to remaining sibling error", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const erroredChild1 = new LeafDoneTracker("ErroredChild1");
+      const erroredChild2 = new LeafDoneTracker("ErroredChild2");
+
+      const errors: Array<[unknown, unknown]> = [];
+      const onReset = vi.fn();
+      parent.addEventListener("reset", onReset);
+      parent.addEventListener("error", ([err, source]) =>
+        errors.push([err, source])
+      );
+
+      parent.add(erroredChild1);
+      parent.add(erroredChild2);
+
+      const err1 = new Error("error 1");
+      const err2 = new Error("error 2");
+      erroredChild1.signalError(err1);
+      erroredChild2.signalError(err2);
+
+      expect(parent.errored).toBe(true);
+      expect(parent.error).toBe(err1);
+      expect(parent.errorSource).toBe(erroredChild1);
+      expect(onReset).toHaveBeenCalledTimes(0);
+
+      erroredChild1.abort();
+
+      expect(onReset).toHaveBeenCalledTimes(1);
+      expect(parent.errored).toBe(true);
+      expect(parent.done).toBe(false);
+      expect(parent.error).toBe(err2);
+      expect(parent.errorSource).toBe(erroredChild2);
+      expect(errors).toEqual([
+        [err1, erroredChild1],
+        [err2, erroredChild2],
+      ]);
+    });
+
+    test("non-source errored sibling aborts while primary errored sibling remains -> no spurious reset", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const erroredChild1 = new LeafDoneTracker("ErroredChild1");
+      const erroredChild2 = new LeafDoneTracker("ErroredChild2");
+
+      const onReset = vi.fn();
+      const onError = vi.fn();
+      parent.addEventListener("reset", onReset);
+      parent.addEventListener("error", onError);
+
+      parent.add(erroredChild1);
+      parent.add(erroredChild2);
+
+      const err1 = new Error("error 1");
+      const err2 = new Error("error 2");
+      erroredChild1.signalError(err1);
+      erroredChild2.signalError(err2);
+
+      expect(onError).toHaveBeenCalledTimes(1);
+
+      erroredChild2.abort();
+
+      expect(onReset).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(parent.errored).toBe(true);
+      expect(parent.error).toBe(err1);
+      expect(parent.errorSource).toBe(erroredChild1);
+    });
+
+    test("pending child aborts while another child is errored -> parent stays errored with no spurious reset", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const erroredChild = new LeafDoneTracker("ErroredChild");
+      const pendingChild = new LeafDoneTracker("PendingChild");
+
+      const onReset = vi.fn();
+      const onError = vi.fn();
+      const onDone = vi.fn();
+      parent.addEventListener("reset", onReset);
+      parent.addEventListener("error", onError);
+      parent.addEventListener("done", onDone);
+
+      parent.add(erroredChild);
+      parent.add(pendingChild);
+
+      const err = new Error("boom");
+      erroredChild.signalError(err);
+      expect(parent.errored).toBe(true);
+      expect(onError).toHaveBeenCalledTimes(1);
+
+      pendingChild.abort();
+
+      expect(onReset).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onDone).not.toHaveBeenCalled();
+      expect(parent.errored).toBe(true);
+      expect(parent.error).toBe(err);
+      expect(parent.errorSource).toBe(erroredChild);
+      expect(parent.done).toBe(false);
+    });
+
+    test("nested NodeDoneTracker: errored grandchild aborts -> parent and grandparent recover", () => {
+      const grandparent = new NodeDoneTracker("Grandparent");
+      const parent = new NodeDoneTracker("Parent");
+      const doneSibling = new LeafDoneTracker("DoneSibling");
+      const erroredGrandchild = new LeafDoneTracker("ErroredGrandchild");
+      const pendingGrandchild = new LeafDoneTracker("PendingGrandchild");
+
+      grandparent.add(parent);
+      grandparent.add(doneSibling);
+      parent.add(erroredGrandchild);
+      parent.add(pendingGrandchild);
+
+      doneSibling.signalDone();
+      const err = new Error("grandchild boom");
+      erroredGrandchild.signalError(err);
+
+      expect(parent.errored).toBe(true);
+      expect(parent.errorSource).toBe(erroredGrandchild);
+      expect(grandparent.errored).toBe(true);
+      expect(grandparent.errorSource).toBe(erroredGrandchild);
+
+      erroredGrandchild.abort();
+
+      expect(parent.errored).toBe(false);
+      expect(parent.done).toBe(false);
+      expect(grandparent.errored).toBe(false);
+      expect(grandparent.done).toBe(false);
+
+      pendingGrandchild.signalDone();
+
+      expect(parent.done).toBe(true);
+      expect(parent.errored).toBe(false);
+      expect(grandparent.done).toBe(true);
+      expect(grandparent.errored).toBe(false);
+    });
+
+    test("nested NodeDoneTracker: errored child NodeDoneTracker itself aborts -> grandparent recovers", () => {
+      const grandparent = new NodeDoneTracker("Grandparent");
+      const parent = new NodeDoneTracker("Parent");
+      const doneSibling = new LeafDoneTracker("DoneSibling");
+      const erroredGrandchild = new LeafDoneTracker("ErroredGrandchild");
+
+      grandparent.add(parent);
+      grandparent.add(doneSibling);
+      parent.add(erroredGrandchild);
+
+      doneSibling.signalDone();
+      const err = new Error("grandchild boom");
+      erroredGrandchild.signalError(err);
+
+      expect(parent.errored).toBe(true);
+      expect(parent.errorSource).toBe(erroredGrandchild);
+      expect(grandparent.errored).toBe(true);
+      expect(grandparent.errorSource).toBe(erroredGrandchild);
+
+      parent.abort();
+
+      expect(parent.aborted).toBe(true);
+      expect(erroredGrandchild.aborted).toBe(true);
+      expect(grandparent.errored).toBe(false);
+      expect(grandparent.error).toBeNull();
+      expect(grandparent.errorSource).toBeUndefined();
+      expect(grandparent.done).toBe(true);
+    });
+  });
 });
