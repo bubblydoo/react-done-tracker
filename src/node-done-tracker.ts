@@ -140,6 +140,10 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
   };
 
   abort = () => {
+    if (this.aborted) {
+      debug("Already aborted, not aborting", this.id);
+      return;
+    }
     if (this.done) {
       warn("Already done, can't abort", this.id);
       return;
@@ -154,7 +158,6 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     this._aborted = true;
     this.dispatchEvent("abort");
     Array.from(this.children).forEach((child) => !child.done && child.abort());
-    this.checkAndDispatchState();
   };
 
   reset = () => {
