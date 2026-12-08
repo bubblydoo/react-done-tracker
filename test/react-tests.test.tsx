@@ -4,6 +4,7 @@ import { render as origRender } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import {
   useDoneTracker,
+  useDoneTrackerSubscription,
   DoneTrackedSuspense,
   DoneTrackerProvider,
   LeafDoneTracker,
@@ -13,6 +14,7 @@ import {
   useRootDoneTracker,
   doneTrackSlowHookWithDelay,
   doneTrackSlowHookWithEffectsDelay,
+  DoneTracker,
 } from "../src";
 import { TreeFixedWithEffectsDelay } from "../src/stories/SlowStories";
 
@@ -1233,6 +1235,420 @@ suite("React Tests", () => {
       });
 
       expect(secondTracker.done).toBe(true);
+    });
+
+    describe("useDoneTrackerSubscription", () => {
+      const flushMicrotasks = async () => {
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      };
+
+      test("re-rendering with unstable inline callbacks does not spuriously re-fire pending, done, or error", async () => {
+        const onPending = vi.fn();
+        const onDone = vi.fn();
+        const onError = vi.fn();
+
+        function Subscriber({
+          doneTracker,
+          count,
+        }: {
+          doneTracker: DoneTracker;
+          count: number;
+        }) {
+          useDoneTrackerSubscription(doneTracker, {
+            pending: () => onPending(count),
+            done: () => onDone(count),
+            error: (err, src) => onError(err, src, count),
+          });
+          return <div>{count}</div>;
+        }
+
+        const tracker = new LeafDoneTracker("inline-cb");
+        const { rerender } = render(
+          <Subscriber doneTracker={tracker} count={1} />
+        );
+        await flushMicrotasks();
+
+        expect(onPending).toHaveBeenCalledTimes(1);
+        expect(onDone).toHaveBeenCalledTimes(0);
+        expect(onError).toHaveBeenCalledTimes(0);
+
+        // Re-render multiple times while pending with fresh inline callbacks
+        rerender(<Subscriber doneTracker={tracker} count={2} />);
+        rerender(<Subscriber doneTracker={tracker} count={3} />);
+        await flushMicrotasks();
+
+        expect(onPending).toHaveBeenCalledTimes(1);
+        expect(onDone).toHaveBeenCalledTimes(0);
+        expect(onError).toHaveBeenCalledTimes(0);
+
+        // Transition to done, then re-render with fresh inline callbacks
+        act(() => {
+          tracker.signalDone();
+        });
+        expect(onDone).toHaveBeenCalledTimes(1);
+        expect(onDone).toHaveBeenLastCalledWith(3);
+
+        rerender(<Subscriber doneTracker={tracker} count={4} />);
+        rerender(<Subscriber doneTracker={tracker} count={5} />);
+        await flushMicrotasks();
+
+        expect(onDone).toHaveBeenCalledTimes(1);
+        expect(onPending).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledTimes(0);
+
+        // Reset and transition to errored, then re-render with fresh inline callbacks
+        const err = new Error("boom");
+        act(() => {
+          tracker.reset();
+          tracker.signalError(err);
+        });
+        expect(onPending).toHaveBeenCalledTimes(2);
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenLastCalledWith(err, tracker, 5);
+
+        rerender(<Subscriber doneTracker={tracker} count={6} />);
+        rerender(<Subscriber doneTracker={tracker} count={7} />);
+        await flushMicrotasks();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onPending).toHaveBeenCalledTimes(2);
+        expect(onDone).toHaveBeenCalledTimes(1);
+      });
+
+      test("TrackDone with inline callbacks does not spuriously re-fire on parent re-render", async () => {
+        const onPending = vi.fn();
+        const onDone = vi.fn();
+        const onError = vi.fn();
+
+        function Child({ done, error }: { done?: boolean; error?: unknown }) {
+          useDoneTracker({ name: "child", done, error });
+          return <div>child</div>;
+        }
+
+        function Parent({
+          tick,
+          done,
+          error,
+        }: {
+          tick: number;
+          done?: boolean;
+          error?: unknown;
+        }) {
+          return (
+            <TrackDone
+              onPending={() => onPending(tick)}
+              onDone={() => onDone(tick)}
+              onError={(err, src) => onError(err, src, tick)}
+            >
+              <Child done={done} error={error} />
+            </TrackDone>
+          );
+        }
+
+        const { rerender } = render(<Parent tick={1} done={false} />);
+        await flushMicrotasks();
+
+        expect(onPending).toHaveBeenCalledTimes(1);
+        expect(onDone).toHaveBeenCalledTimes(0);
+        expect(onError).toHaveBeenCalledTimes(0);
+
+        // Re-render parent with new inline callbacks while pending
+        rerender(<Parent tick={2} done={false} />);
+        rerender(<Parent tick={3} done={false} />);
+        await flushMicrotasks();
+
+        expect(onPending).toHaveBeenCalledTimes(1);
+
+        // Transition to done
+        rerender(<Parent tick={4} done={true} />);
+        await flushMicrotasks();
+
+        expect(onDone).toHaveBeenCalledTimes(1);
+        expect(onDone).toHaveBeenLastCalledWith(4);
+
+        // Re-render parent while done
+        rerender(<Parent tick={5} done={true} />);
+        await flushMicrotasks();
+
+        expect(onDone).toHaveBeenCalledTimes(1);
+        expect(onPending).toHaveBeenCalledTimes(1);
+
+        // Reset to pending, then transition to error and re-render parent while errored
+        rerender(<Parent tick={6} done={false} />);
+        await flushMicrotasks();
+
+        expect(onPending).toHaveBeenCalledTimes(2);
+        expect(onPending).toHaveBeenLastCalledWith(6);
+
+        const boom = new Error("track-done-boom");
+        rerender(<Parent tick={7} done={false} error={boom} />);
+        await flushMicrotasks();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError.mock.calls[0][0]).toBe(boom);
+        expect(onError.mock.calls[0][2]).toBe(7);
+
+        rerender(<Parent tick={8} done={false} error={boom} />);
+        await flushMicrotasks();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onPending).toHaveBeenCalledTimes(2);
+        expect(onDone).toHaveBeenCalledTimes(1);
+      });
+
+      test("invokes the latest callback closure after re-render (including callbacks initially undefined)", async () => {
+        const events: string[] = [];
+
+        function Subscriber({
+          doneTracker,
+          label,
+          attachCallbacks,
+        }: {
+          doneTracker: DoneTracker;
+          label: string;
+          attachCallbacks: boolean;
+        }) {
+          useDoneTrackerSubscription(
+            doneTracker,
+            attachCallbacks
+              ? {
+                  pending: () => events.push(`pending:${label}`),
+                  done: () => events.push(`done:${label}`),
+                  error: (err) => events.push(`error:${label}:${err}`),
+                }
+              : {}
+          );
+          return <div>{label}</div>;
+        }
+
+        const tracker = new LeafDoneTracker("latest-closure");
+        const { rerender } = render(
+          <Subscriber
+            doneTracker={tracker}
+            label="v1"
+            attachCallbacks={false}
+          />
+        );
+        await flushMicrotasks();
+        expect(events).toEqual([]);
+
+        // Provide callbacks on a later render
+        rerender(
+          <Subscriber doneTracker={tracker} label="v2" attachCallbacks={true} />
+        );
+        act(() => {
+          tracker.signalDone();
+        });
+        expect(events).toEqual(["done:v2"]);
+
+        // Update closure before reset
+        rerender(
+          <Subscriber doneTracker={tracker} label="v3" attachCallbacks={true} />
+        );
+        act(() => {
+          tracker.reset();
+        });
+        expect(events).toEqual(["done:v2", "pending:v3"]);
+
+        // Update closure before error
+        rerender(
+          <Subscriber doneTracker={tracker} label="v4" attachCallbacks={true} />
+        );
+        act(() => {
+          tracker.signalError("fail");
+        });
+        expect(events).toEqual(["done:v2", "pending:v3", "error:v4:fail"]);
+      });
+
+      test("initial-state symmetry: subscribing to an already-done tracker calls done immediately and not pending", async () => {
+        const onDone = vi.fn();
+        const onError = vi.fn();
+        const onPending = vi.fn();
+
+        const tracker = new LeafDoneTracker("already-done");
+        tracker.signalDone();
+
+        function Subscriber({
+          doneTracker,
+          tick,
+        }: {
+          doneTracker: DoneTracker;
+          tick: number;
+        }) {
+          useDoneTrackerSubscription(doneTracker, {
+            done: () => onDone(tick),
+            error: (err, src) => onError(err, src, tick),
+            pending: () => onPending(tick),
+          });
+          return <div>{tick}</div>;
+        }
+
+        const { rerender } = render(
+          <Subscriber doneTracker={tracker} tick={1} />
+        );
+        await flushMicrotasks();
+
+        const expectedMountCalls = reactStrictMode ? 2 : 1;
+        expect(onDone).toHaveBeenCalledTimes(expectedMountCalls);
+        expect(onPending).toHaveBeenCalledTimes(0);
+        expect(onError).toHaveBeenCalledTimes(0);
+
+        // Re-rendering does not re-fire done or pending
+        rerender(<Subscriber doneTracker={tracker} tick={2} />);
+        await flushMicrotasks();
+
+        expect(onDone).toHaveBeenCalledTimes(expectedMountCalls);
+        expect(onPending).toHaveBeenCalledTimes(0);
+      });
+
+      test("initial-state symmetry: subscribing to an already-errored tracker calls error immediately and not pending", async () => {
+        const onDone = vi.fn();
+        const onError = vi.fn();
+        const onPending = vi.fn();
+
+        const err = new Error("already-errored");
+        const tracker = new LeafDoneTracker("already-errored");
+        tracker.signalError(err);
+
+        function Subscriber({
+          doneTracker,
+          tick,
+        }: {
+          doneTracker: DoneTracker;
+          tick: number;
+        }) {
+          useDoneTrackerSubscription(doneTracker, {
+            done: () => onDone(tick),
+            error: (e, src) => onError(e, src, tick),
+            pending: () => onPending(tick),
+          });
+          return <div>{tick}</div>;
+        }
+
+        const { rerender } = render(
+          <Subscriber doneTracker={tracker} tick={1} />
+        );
+        await flushMicrotasks();
+
+        const expectedMountCalls = reactStrictMode ? 2 : 1;
+        expect(onError).toHaveBeenCalledTimes(expectedMountCalls);
+        expect(onError).toHaveBeenLastCalledWith(err, tracker, 1);
+        expect(onPending).toHaveBeenCalledTimes(0);
+        expect(onDone).toHaveBeenCalledTimes(0);
+
+        // Re-rendering does not re-fire error or pending
+        rerender(<Subscriber doneTracker={tracker} tick={2} />);
+        await flushMicrotasks();
+
+        expect(onError).toHaveBeenCalledTimes(expectedMountCalls);
+        expect(onPending).toHaveBeenCalledTimes(0);
+      });
+
+      test("initial-state symmetry: subscribing to an already-aborted tracker calls none of the callbacks", async () => {
+        const onDone = vi.fn();
+        const onError = vi.fn();
+        const onPending = vi.fn();
+
+        const tracker = new LeafDoneTracker("already-aborted");
+        tracker.abort();
+
+        function Subscriber({ doneTracker }: { doneTracker: DoneTracker }) {
+          useDoneTrackerSubscription(doneTracker, {
+            done: () => onDone(),
+            error: () => onError(),
+            pending: () => onPending(),
+          });
+          return null;
+        }
+
+        render(<Subscriber doneTracker={tracker} />);
+        await flushMicrotasks();
+
+        expect(onDone).toHaveBeenCalledTimes(0);
+        expect(onError).toHaveBeenCalledTimes(0);
+        expect(onPending).toHaveBeenCalledTimes(0);
+      });
+
+      test("swapping the doneTracker prop re-subscribes and checks the new tracker's initial state", async () => {
+        const onDone = vi.fn();
+        const onError = vi.fn();
+        const onPending = vi.fn();
+
+        function Subscriber({ doneTracker }: { doneTracker: DoneTracker }) {
+          useDoneTrackerSubscription(doneTracker, {
+            done: () => onDone(doneTracker),
+            error: (err, src) => onError(err, src, doneTracker),
+            pending: () => onPending(doneTracker),
+          });
+          return null;
+        }
+
+        const pendingTracker = new LeafDoneTracker("pending-1");
+        const doneTracker = new LeafDoneTracker("already-done-2");
+        doneTracker.signalDone();
+        const err = new Error("errored-3");
+        const erroredTracker = new LeafDoneTracker("already-errored-3");
+        erroredTracker.signalError(err);
+        const pendingTracker2 = new LeafDoneTracker("pending-4");
+
+        const { rerender } = render(
+          <Subscriber doneTracker={pendingTracker} />
+        );
+        await flushMicrotasks();
+
+        expect(onPending).toHaveBeenCalledTimes(1);
+        expect(onPending).toHaveBeenLastCalledWith(pendingTracker);
+        expect(onDone).toHaveBeenCalledTimes(0);
+        expect(onError).toHaveBeenCalledTimes(0);
+
+        // Swap to an already-done tracker
+        rerender(<Subscriber doneTracker={doneTracker} />);
+        await flushMicrotasks();
+
+        expect(onDone).toHaveBeenCalledTimes(1);
+        expect(onDone).toHaveBeenLastCalledWith(doneTracker);
+        expect(onPending).toHaveBeenCalledTimes(1);
+
+        // Events on the previous tracker must no longer fire callbacks
+        act(() => {
+          pendingTracker.signalDone();
+        });
+        expect(onDone).toHaveBeenCalledTimes(1);
+
+        // Swap to an already-errored tracker
+        rerender(<Subscriber doneTracker={erroredTracker} />);
+        await flushMicrotasks();
+
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenLastCalledWith(
+          err,
+          erroredTracker,
+          erroredTracker
+        );
+
+        // Events on doneTracker must no longer fire callbacks
+        act(() => {
+          doneTracker.reset();
+        });
+        expect(onPending).toHaveBeenCalledTimes(1);
+
+        // Swap to a new pending tracker
+        rerender(<Subscriber doneTracker={pendingTracker2} />);
+        await flushMicrotasks();
+
+        expect(onPending).toHaveBeenCalledTimes(2);
+        expect(onPending).toHaveBeenLastCalledWith(pendingTracker2);
+
+        // Events on the new tracker fire callbacks
+        act(() => {
+          pendingTracker2.signalDone();
+        });
+        expect(onDone).toHaveBeenCalledTimes(2);
+        expect(onDone).toHaveBeenLastCalledWith(pendingTracker2);
+      });
     });
   });
 });

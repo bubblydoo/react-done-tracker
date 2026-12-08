@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { DoneTracker } from "./done-tracker-interface";
 import { queueMicrotaskOrAsap } from "./queue-microtask-or-asap";
 
@@ -14,48 +14,53 @@ export const useDoneTrackerSubscription = (
     pending?: () => void;
   }
 ) => {
-  useEffect(() => {
-    let ignore = false;
-    // this queueMicrotask is needed because in Strict Mode
-    // we sometimes see pending -> done -> pending -> done
-    // (e.g. rarely in the ImmediatelyDone story)
-    // (this also occurs with useLayoutEffect)
-    // also it skips pending when it's within 1 microtask which
-    // can be desirable
-    queueMicrotaskOrAsap(() => {
-      if (ignore) return;
-      if (doneTracker.aborted || doneTracker.errored || doneTracker.done)
-        return;
-      pending?.();
-    });
-
-    return () => {
-      ignore = true;
-    };
-  }, [doneTracker, pending]);
+  const onDone = useEffectEvent(() => {
+    done?.();
+  });
+  const onError = useEffectEvent((err: any, source: DoneTracker) => {
+    error?.(err, source);
+  });
+  const onPending = useEffectEvent(() => {
+    pending?.();
+  });
 
   // we cannot use useLayoutEffect here because
   // it has to be the same as in useImperativeDoneTracker
-
   useEffect(() => {
-    if (!done) return;
-    const fn = () => done();
-    doneTracker.addEventListener("done", fn);
-    return () => doneTracker.removeEventListener("done", fn);
-  }, [doneTracker, done]);
+    let ignore = false;
 
-  useEffect(() => {
-    if (!error) return;
-    const fn = ([err, src]: [any, DoneTracker]) => error(err, src);
-    if (doneTracker.error) error(doneTracker.error, doneTracker.errorSource!);
-    doneTracker.addEventListener("error", fn);
-    return () => doneTracker.removeEventListener("error", fn);
-  }, [doneTracker, error]);
+    const handleDone = () => onDone();
+    const handleError = ([err, src]: [any, DoneTracker]) => onError(err, src);
+    const handleReset = () => onPending();
 
-  useEffect(() => {
-    if (!pending) return;
-    const fn = () => pending();
-    doneTracker.addEventListener("reset", fn);
-    return () => doneTracker.removeEventListener("reset", fn);
-  }, [doneTracker, pending]);
+    doneTracker.addEventListener("done", handleDone);
+    doneTracker.addEventListener("error", handleError);
+    doneTracker.addEventListener("reset", handleReset);
+
+    if (doneTracker.done) {
+      onDone();
+    } else if (doneTracker.errored) {
+      onError(doneTracker.error, doneTracker.errorSource!);
+    } else if (!doneTracker.aborted) {
+      // this queueMicrotask is needed because in Strict Mode
+      // we sometimes see pending -> done -> pending -> done
+      // (e.g. rarely in the ImmediatelyDone story)
+      // (this also occurs with useLayoutEffect)
+      // also it skips pending when it's within 1 microtask which
+      // can be desirable
+      queueMicrotaskOrAsap(() => {
+        if (ignore) return;
+        if (doneTracker.aborted || doneTracker.errored || doneTracker.done)
+          return;
+        onPending();
+      });
+    }
+
+    return () => {
+      ignore = true;
+      doneTracker.removeEventListener("done", handleDone);
+      doneTracker.removeEventListener("error", handleError);
+      doneTracker.removeEventListener("reset", handleReset);
+    };
+  }, [doneTracker]);
 };
