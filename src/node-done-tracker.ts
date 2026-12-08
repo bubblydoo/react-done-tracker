@@ -15,6 +15,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
   /** All children done (except when ensured children and children.size === 0) */
   private _done = false;
   private _aborted = false;
+  private _errored = false;
   private _error: any = null;
   private _errorSource: DoneTracker | undefined;
   public skip = false;
@@ -45,7 +46,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
   }
 
   get errored() {
-    return !!this._error;
+    return this._errored;
   }
 
   get error() {
@@ -73,7 +74,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
   }
 
   private get isFinalState() {
-    return this.error || this.done || this.aborted;
+    return this.errored || this.done || this.aborted;
   }
 
   constructor(name?: string) {
@@ -125,7 +126,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     });
     child.addEventListener("reset", () => {
       debug("Child of", this.id, "resetted");
-      const canReset = this.done || this.error;
+      const canReset = this.done || this.errored;
       if (!canReset) return;
       this.reset();
     });
@@ -133,7 +134,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
       debug("Child was already done when added", child.id);
       this.checkAndDispatchState();
     }
-    if (child.error) {
+    if (child.errored) {
       debug("Child was already errored when added", child.id);
       this.checkAndDispatchState();
     }
@@ -171,6 +172,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
       "ms"
     );
     this._done = false;
+    this._errored = false;
     this._error = null;
     this._errorSource = undefined;
     this.dispatchEvent("reset");
@@ -191,7 +193,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
       log("🧮 Not checking state because already done", this.id);
       return;
     }
-    if (this._error) {
+    if (this._errored) {
       log("🧮 Not checking state because already errored", this.id);
       return;
     }
@@ -213,6 +215,7 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     const erroredChild = children.find((child) => child.errored);
 
     if (erroredChild) {
+      this._errored = true;
       this._error = erroredChild.error;
       this._errorSource = erroredChild.errorSource;
       this._erroredAt = performance.now();

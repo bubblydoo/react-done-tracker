@@ -1,11 +1,13 @@
 import React, { useEffect, useState, use, act } from "react";
-import { expect, test, describe, suite } from "vitest";
+import { expect, test, describe, suite, vi } from "vitest";
 import { render as origRender } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import {
   useDoneTracker,
+  useDoneTrackerSubscription,
   DoneTrackedSuspense,
   DoneTrackerProvider,
+  LeafDoneTracker,
   NodeDoneTracker,
   useNodeDoneTracker,
 } from "../src";
@@ -259,6 +261,119 @@ suite("React Tests", () => {
 
       expect(effectCount).toBe(reactStrictMode ? 2 : 1);
     });
+
+    test.each(["", 0, false])(
+      "useDoneTracker signals falsy error %j and resets when cleared",
+      async (falsyError) => {
+        let testSetError: (v: any) => void;
+
+        function FalsyErrorComponent() {
+          const [error, setError] = useState<any>(falsyError);
+
+          useDoneTracker({
+            name: "Falsy Error",
+            error,
+          });
+
+          testSetError = setError;
+
+          return <div>falsy error</div>;
+        }
+
+        const doneTracker = new NodeDoneTracker();
+        const onError = vi.fn();
+        doneTracker.addEventListener("error", onError);
+
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <FalsyErrorComponent />
+          </DoneTrackerProvider>
+        );
+
+        expect(doneTracker.errored).toBe(true);
+        expect(doneTracker.error).toBe(falsyError);
+        expect(doneTracker.done).toBe(false);
+        expect(onError).toHaveBeenCalledWith([falsyError, expect.anything()]);
+
+        await act(async () => {
+          testSetError(null);
+        });
+
+        expect(doneTracker.errored).toBe(false);
+        expect(doneTracker.error).toBeNull();
+        expect(doneTracker.done).toBe(false);
+      }
+    );
+
+    test.each([undefined, null])(
+      "useDoneTracker does not trigger errored when error is %s",
+      (noError) => {
+        function NoErrorPending() {
+          useDoneTracker({
+            name: "No Error Pending",
+            error: noError,
+          });
+
+          return <div>pending</div>;
+        }
+
+        const pendingTracker = new NodeDoneTracker();
+
+        render(
+          <DoneTrackerProvider doneTracker={pendingTracker}>
+            <NoErrorPending />
+          </DoneTrackerProvider>
+        );
+
+        expect(pendingTracker.errored).toBe(false);
+        expect(pendingTracker.error).toBeNull();
+        expect(pendingTracker.done).toBe(false);
+
+        function NoErrorDone() {
+          useDoneTracker({
+            name: "No Error Done",
+            done: true,
+            error: noError,
+          });
+
+          return <div>done</div>;
+        }
+
+        const doneTracker = new NodeDoneTracker();
+
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <NoErrorDone />
+          </DoneTrackerProvider>
+        );
+
+        expect(doneTracker.errored).toBe(false);
+        expect(doneTracker.error).toBeNull();
+        expect(doneTracker.done).toBe(true);
+      }
+    );
+
+    test.each(["", 0, false])(
+      "useDoneTrackerSubscription fires error callback for already-errored falsy error %j",
+      (falsyError) => {
+        const leaf = new LeafDoneTracker("Already Errored");
+        leaf.signalError(falsyError);
+
+        const onError = vi.fn();
+
+        function Subscriber() {
+          useDoneTrackerSubscription(leaf, {
+            error: onError,
+          });
+
+          return <div>subscriber</div>;
+        }
+
+        render(<Subscriber />);
+
+        expect(onError).toHaveBeenCalledWith(falsyError, leaf);
+      }
+    );
   });
 });
 

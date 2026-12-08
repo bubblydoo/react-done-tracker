@@ -8,6 +8,7 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
   private _name: string | undefined;
   private _done = false;
   private _aborted = false;
+  private _errored = false;
   private _error: any = null;
   private _errorSource: DoneTracker | undefined;
 
@@ -37,7 +38,7 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
   }
 
   get errored() {
-    return !!this._error;
+    return this._errored;
   }
 
   get error() {
@@ -120,6 +121,7 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
     }
     this._erroredAt = performance.now();
     log("❌ Signaling errored", this.id, "after", this._erroredAt - this._pendingAt, "ms");
+    this._errored = true;
     this._error = err;
     this._errorSource = this;
     this.dispatchEvent("error", err, this);
@@ -139,6 +141,7 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
       "ms"
     );
     this._done = false;
+    this._errored = false;
     this._error = null;
     this._errorSource = undefined;
     this.dispatchEvent("reset");

@@ -47,7 +47,7 @@ export const useDoneTrackerSubscription = (
   useEffect(() => {
     if (!error) return;
     const fn = ([err, src]: [any, DoneTracker]) => error(err, src);
-    if (doneTracker.error) error(doneTracker.error, doneTracker.errorSource!);
+    if (doneTracker.errored) error(doneTracker.error, doneTracker.errorSource!);
     doneTracker.addEventListener("error", fn);
     return () => doneTracker.removeEventListener("error", fn);
   }, [doneTracker, error]);

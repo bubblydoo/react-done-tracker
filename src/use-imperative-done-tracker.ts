@@ -28,7 +28,7 @@ export const useImperativeDoneTracker = (
 
   // useEffect is used because the leaf might not be added to the parent yet
   useEffect(() => {
-    if (error) {
+    if (error !== undefined && error !== null) {
       localDoneTracker.signalError(error);
     } else if (done) {
       localDoneTracker.signalDone();
