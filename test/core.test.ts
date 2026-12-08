@@ -227,4 +227,119 @@ suite("Core Tests", () => {
     expect(onDone).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
   });
+
+  test("adding a pending sibling to an errored parent preserves error state", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const erroredChild = new LeafDoneTracker("ErroredChild");
+    const pendingSibling = new LeafDoneTracker("PendingSibling");
+    const err = new Error("child failed");
+
+    const onReset = vi.fn();
+    const onError = vi.fn();
+    parent.addEventListener("reset", onReset);
+    parent.addEventListener("error", onError);
+
+    parent.add(erroredChild);
+    erroredChild.signalError(err);
+
+    expect(parent.errored).toBe(true);
+    expect(parent.error).toBe(err);
+    expect(parent.errorSource).toBe(erroredChild);
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    parent.add(pendingSibling);
+
+    expect(parent.errored).toBe(true);
+    expect(parent.done).toBe(false);
+    expect(parent.error).toBe(err);
+    expect(parent.errorSource).toBe(erroredChild);
+    expect(onReset).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  test("adding a done sibling to an errored parent preserves error state", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const erroredChild = new LeafDoneTracker("ErroredChild");
+    const doneSibling = new LeafDoneTracker("DoneSibling");
+    const err = new Error("child failed");
+
+    const onReset = vi.fn();
+    const onDone = vi.fn();
+    parent.addEventListener("reset", onReset);
+    parent.addEventListener("done", onDone);
+
+    parent.add(erroredChild);
+    erroredChild.signalError(err);
+
+    doneSibling.signalDone();
+    parent.add(doneSibling);
+
+    expect(parent.errored).toBe(true);
+    expect(parent.done).toBe(false);
+    expect(parent.error).toBe(err);
+    expect(parent.errorSource).toBe(erroredChild);
+    expect(onReset).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  test("adding an errored sibling to an errored parent preserves original error", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const firstChild = new LeafDoneTracker("FirstChild");
+    const secondChild = new LeafDoneTracker("SecondChild");
+    const firstErr = new Error("first error");
+    const secondErr = new Error("second error");
+
+    const onReset = vi.fn();
+    const onError = vi.fn();
+    parent.addEventListener("reset", onReset);
+    parent.addEventListener("error", onError);
+
+    parent.add(firstChild);
+    firstChild.signalError(firstErr);
+
+    secondChild.signalError(secondErr);
+    parent.add(secondChild);
+
+    expect(parent.errored).toBe(true);
+    expect(parent.error).toBe(firstErr);
+    expect(parent.errorSource).toBe(firstChild);
+    expect(onReset).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  test("errored child resetting after pending sibling was added transitions parent to pending then done", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const erroredChild = new LeafDoneTracker("ErroredChild");
+    const pendingSibling = new LeafDoneTracker("PendingSibling");
+    const err = new Error("child failed");
+
+    const onReset = vi.fn();
+    const onDone = vi.fn();
+    parent.addEventListener("reset", onReset);
+    parent.addEventListener("done", onDone);
+
+    parent.add(erroredChild);
+    erroredChild.signalError(err);
+    parent.add(pendingSibling);
+
+    expect(parent.errored).toBe(true);
+    expect(onReset).not.toHaveBeenCalled();
+
+    erroredChild.reset();
+
+    expect(parent.errored).toBe(false);
+    expect(parent.done).toBe(false);
+    expect(parent.error).toBeNull();
+    expect(parent.errorSource).toBeUndefined();
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+
+    erroredChild.signalDone();
+    expect(parent.done).toBe(false);
+    expect(onDone).not.toHaveBeenCalled();
+
+    pendingSibling.signalDone();
+    expect(parent.done).toBe(true);
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
 });

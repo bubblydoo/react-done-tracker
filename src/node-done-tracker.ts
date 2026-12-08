@@ -93,18 +93,6 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
       );
       this.reset();
     }
-    if (this.errored) {
-      log(
-        "Parent already errored while adding child",
-        this.id,
-        "while adding",
-        child.id,
-        "resetting parent",
-        this,
-        child
-      );
-      this.reset();
-    }
     this.children.add(child);
     log("🍴 Added", this.id, "->", child.id);
     child.addEventListener("done", () => {

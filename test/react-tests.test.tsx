@@ -244,6 +244,66 @@ suite("React Tests", () => {
       expect(doneTracker.done).toBe(false);
     });
 
+    test("mounting a pending sibling alongside an already-errored sibling keeps parent errored", async () => {
+      const error = new Error("sibling error");
+
+      function ErroredSibling() {
+        useDoneTracker({
+          name: "Errored Sibling",
+          error,
+        });
+
+        return <div>errored</div>;
+      }
+
+      function PendingSibling() {
+        useDoneTracker({
+          name: "Pending Sibling",
+          done: false,
+        });
+
+        return <div>pending</div>;
+      }
+
+      let setShowPending!: (v: boolean) => void;
+
+      function Tree() {
+        const [showPending, _setShowPending] = useState(false);
+        setShowPending = _setShowPending;
+
+        return (
+          <>
+            <ErroredSibling />
+            {showPending && <PendingSibling />}
+          </>
+        );
+      }
+
+      const doneTracker = new NodeDoneTracker("Root");
+      let resetCount = 0;
+      doneTracker.addEventListener("reset", () => {
+        resetCount++;
+      });
+
+      render(
+        <DoneTrackerProvider doneTracker={doneTracker}>
+          <Tree />
+        </DoneTrackerProvider>
+      );
+
+      expect(doneTracker.errored).toBe(true);
+      expect(doneTracker.error).toBe(error);
+
+      await act(async () => {
+        setShowPending(true);
+      });
+
+      expect(doneTracker.errored).toBe(true);
+      expect(doneTracker.done).toBe(false);
+      expect(doneTracker.error).toBe(error);
+      expect(resetCount).toBe(0);
+    });
+
     test("meta test that effects are called twice in strict mode", async () => {
       let effectCount = 0;
 
