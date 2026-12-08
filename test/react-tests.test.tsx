@@ -432,6 +432,128 @@ suite("React Tests", () => {
       expect(root.done).toBe(true);
     });
 
+    test("unmounting errored sibling recovers parent tracker to done", async () => {
+      const error = new Error("sibling error");
+
+      function DoneSibling() {
+        useDoneTracker({
+          name: "Done Sibling",
+          done: true,
+        });
+        return <div>done</div>;
+      }
+
+      function ErroredSibling() {
+        useDoneTracker({
+          name: "Errored Sibling",
+          error,
+        });
+        return <div>error</div>;
+      }
+
+      let setShowErrored: (v: boolean) => void;
+
+      function Tree() {
+        const [showErrored, _setShowErrored] = useState(true);
+        setShowErrored = _setShowErrored;
+
+        return (
+          <>
+            <DoneSibling />
+            {showErrored && <ErroredSibling />}
+          </>
+        );
+      }
+
+      const doneTracker = new NodeDoneTracker();
+
+      await act(async () => {
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <Tree />
+          </DoneTrackerProvider>
+        );
+      });
+
+      expect(doneTracker.errored).toBe(true);
+      expect(doneTracker.error).toBe(error);
+      expect(doneTracker.done).toBe(false);
+
+      await act(async () => {
+        setShowErrored(false);
+      });
+
+      expect(doneTracker.errored).toBe(false);
+      expect(doneTracker.error).toBeNull();
+      expect(doneTracker.done).toBe(true);
+    });
+
+    test("unmounting errored sibling recovers parent tracker to pending when pending sibling remains", async () => {
+      const error = new Error("sibling error");
+      let setPendingDone: (v: boolean) => void;
+      let setShowErrored: (v: boolean) => void;
+
+      function PendingSibling() {
+        const [done, setDone] = useState(false);
+        setPendingDone = setDone;
+
+        useDoneTracker({
+          name: "Pending Sibling",
+          done,
+        });
+        return <div>{done ? "done" : "pending"}</div>;
+      }
+
+      function ErroredSibling() {
+        useDoneTracker({
+          name: "Errored Sibling",
+          error,
+        });
+        return <div>error</div>;
+      }
+
+      function Tree() {
+        const [showErrored, _setShowErrored] = useState(true);
+        setShowErrored = _setShowErrored;
+
+        return (
+          <>
+            <PendingSibling />
+            {showErrored && <ErroredSibling />}
+          </>
+        );
+      }
+
+      const doneTracker = new NodeDoneTracker();
+
+      await act(async () => {
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <Tree />
+          </DoneTrackerProvider>
+        );
+      });
+
+      expect(doneTracker.errored).toBe(true);
+      expect(doneTracker.error).toBe(error);
+      expect(doneTracker.done).toBe(false);
+
+      await act(async () => {
+        setShowErrored(false);
+      });
+
+      expect(doneTracker.errored).toBe(false);
+      expect(doneTracker.error).toBeNull();
+      expect(doneTracker.done).toBe(false);
+
+      await act(async () => {
+        setPendingDone(true);
+      });
+
+      expect(doneTracker.errored).toBe(false);
+      expect(doneTracker.done).toBe(true);
+    });
+
     test("meta test that effects are called twice in strict mode", async () => {
       let effectCount = 0;
 

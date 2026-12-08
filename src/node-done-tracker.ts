@@ -119,7 +119,17 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
         this.childCleanups.delete(child);
         cleanup();
       }
-      if (this.isFinalState) return;
+      if (this.aborted || this.done) return;
+      if (this.errored) {
+        const wasErrorSource =
+          child.errored &&
+          (this._errorSource === child ||
+            !Array.from(this.children).some(
+              (c) => c.errored && c.errorSource === this._errorSource
+            ));
+        if (!wasErrorSource) return;
+        this.reset();
+      }
       this.checkAndDispatchState();
     };
     const onError: DoneTrackerListener<"error"> = ([err, source]) => {
