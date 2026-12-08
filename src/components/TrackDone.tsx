@@ -1,4 +1,4 @@
-import React, { MutableRefObject, useContext, useReducer } from "react";
+import React, { useContext } from "react";
 import { DoneTrackerProvider } from "../done-tracker-provider";
 import { TrackComponentDoneProps } from "../track-component-done";
 import { useDoneTrackerSubscription } from "../use-done-tracker-subscription";
@@ -8,22 +8,15 @@ import { useNodeDoneTracker } from "../use-node-done-tracker";
 
 export function TrackDoneRoot({
   children,
-  forceRefreshRef,
   doneTrackerName = "Root",
   onDone,
   onError,
   onPending,
 }: TrackComponentDoneProps<{
   children: any;
-  forceRefreshRef?: MutableRefObject<(() => void) | null>;
   doneTrackerName?: string;
 }>) {
-  const [tick, rerender] = useReducer((i: number) => i + 1, 0);
-  if (forceRefreshRef) {
-    forceRefreshRef.current = () => rerender();
-  }
-
-  const doneTracker = useRootDoneTracker(doneTrackerName, false, [tick]);
+  const doneTracker = useRootDoneTracker(doneTrackerName, false);
 
   useDoneTrackerSubscription(doneTracker, {
     done: onDone,
@@ -44,17 +37,10 @@ export function ForkedTrackDone({
   onDone,
   onError,
   onPending,
-  forceRefreshRef,
 }: TrackComponentDoneProps<{
   name: string;
   children: any;
-  forceRefreshRef?: MutableRefObject<(() => void) | null>;
 }>) {
-  const [tick, rerender] = useReducer((i: number) => i + 1, 0);
-  if (forceRefreshRef) {
-    forceRefreshRef.current = () => rerender();
-  }
-
   const doneTracker = useNodeDoneTracker({ name });
 
   useDoneTrackerSubscription(doneTracker, {
@@ -73,7 +59,6 @@ export function ForkedTrackDone({
 export function TrackDone({
   children,
   forceRoot = false,
-  forceRefreshRef,
   doneTrackerName = "Root",
   onDone,
   onError,
@@ -81,7 +66,6 @@ export function TrackDone({
 }: TrackComponentDoneProps<{
   children: any;
   forceRoot?: boolean;
-  forceRefreshRef?: MutableRefObject<(() => void) | null>;
   doneTrackerName?: string;
 }>) {
   const hasDoneTrackerParent = !!useContext(DoneTrackerContext);
@@ -90,7 +74,6 @@ export function TrackDone({
     return (
       <ForkedTrackDone
         name={doneTrackerName}
-        forceRefreshRef={forceRefreshRef}
         onDone={onDone}
         onError={onError}
         onPending={onPending}
@@ -103,7 +86,6 @@ export function TrackDone({
   return (
     <TrackDoneRoot
       doneTrackerName={doneTrackerName}
-      forceRefreshRef={forceRefreshRef}
       onDone={onDone}
       onError={onError}
       onPending={onPending}

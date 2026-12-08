@@ -1,4 +1,4 @@
-import React, { useEffect, useState, use, act } from "react";
+import React, { useEffect, useReducer, useState, use, act } from "react";
 import { expect, test, describe, suite, vi } from "vitest";
 import { render as origRender } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
@@ -8,6 +8,7 @@ import {
   DoneTrackerProvider,
   LeafDoneTracker,
   NodeDoneTracker,
+  TrackDone,
   useNodeDoneTracker,
   useRootDoneTracker,
   doneTrackSlowHookWithDelay,
@@ -1067,6 +1068,171 @@ suite("React Tests", () => {
           vi.useRealTimers();
         }
       });
+    });
+
+    test("TrackDone root and nested ForkedTrackDone track children and fire onDone", async () => {
+      let setLeafADone!: (v: boolean) => void;
+      let setLeafBDone!: (v: boolean) => void;
+
+      function LeafA() {
+        const [done, setDone] = useState(false);
+        setLeafADone = setDone;
+        useDoneTracker({ name: "LeafA", done });
+        return <div>LeafA</div>;
+      }
+
+      function LeafB() {
+        const [done, setDone] = useState(false);
+        setLeafBDone = setDone;
+        useDoneTracker({ name: "LeafB", done });
+        return <div>LeafB</div>;
+      }
+
+      const onRootDone = vi.fn();
+      const onNestedDone = vi.fn();
+
+      await act(async () => {
+        render(
+          <TrackDone doneTrackerName="Root" onDone={onRootDone}>
+            <LeafA />
+            <TrackDone doneTrackerName="Nested" onDone={onNestedDone}>
+              <LeafB />
+            </TrackDone>
+          </TrackDone>
+        );
+      });
+
+      expect(onNestedDone).not.toHaveBeenCalled();
+      expect(onRootDone).not.toHaveBeenCalled();
+
+      await act(async () => {
+        setLeafBDone(true);
+      });
+
+      expect(onNestedDone).toHaveBeenCalledTimes(1);
+      expect(onRootDone).not.toHaveBeenCalled();
+
+      await act(async () => {
+        setLeafADone(true);
+      });
+
+      expect(onRootDone).toHaveBeenCalledTimes(1);
+    });
+
+    test("TrackDone root and nested ForkedTrackDone fire onError", async () => {
+      let setLeafError!: (err: unknown) => void;
+
+      function ErrorLeaf() {
+        const [error, setError] = useState<unknown>(undefined);
+        setLeafError = setError;
+        useDoneTracker({ name: "ErrorLeaf", done: false, error });
+        return <div>ErrorLeaf</div>;
+      }
+
+      const onRootError = vi.fn();
+      const onNestedError = vi.fn();
+
+      await act(async () => {
+        render(
+          <TrackDone doneTrackerName="Root" onError={onRootError}>
+            <TrackDone doneTrackerName="Nested" onError={onNestedError}>
+              <ErrorLeaf />
+            </TrackDone>
+          </TrackDone>
+        );
+      });
+
+      expect(onNestedError).not.toHaveBeenCalled();
+      expect(onRootError).not.toHaveBeenCalled();
+
+      const err = new Error("nested boom");
+      await act(async () => {
+        setLeafError(err);
+      });
+
+      expect(onNestedError).toHaveBeenCalledTimes(1);
+      expect(onNestedError.mock.calls[0][0]).toBe(err);
+      expect(onRootError).toHaveBeenCalledTimes(1);
+      expect(onRootError.mock.calls[0][0]).toBe(err);
+    });
+
+    test("useRootDoneTracker with deps creates a fresh root NodeDoneTracker without unmounting children", async () => {
+      let forceRefresh!: () => void;
+      let setChildDone!: (v: boolean) => void;
+      let incrementChildState!: () => void;
+      let currentTracker!: NodeDoneTracker;
+      let childUnmountCount = 0;
+
+      function Child() {
+        const [done, setDone] = useState(false);
+        const [localCount, setLocalCount] = useState(0);
+        setChildDone = setDone;
+        incrementChildState = () => setLocalCount((c) => c + 1);
+
+        useEffect(() => {
+          return () => {
+            childUnmountCount++;
+          };
+        }, []);
+
+        useDoneTracker({ name: "Child", done });
+
+        return <div data-testid="child-count">{localCount}</div>;
+      }
+
+      function Root() {
+        const [tick, refresh] = useReducer((i: number) => i + 1, 0);
+        forceRefresh = refresh;
+        const doneTracker = useRootDoneTracker("DynamicRoot", false, [tick]);
+        currentTracker = doneTracker;
+
+        return (
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <Child />
+          </DoneTrackerProvider>
+        );
+      }
+
+      let rendered!: ReturnType<typeof render>;
+      await act(async () => {
+        rendered = render(<Root />);
+      });
+
+      const firstTracker = currentTracker;
+      expect(firstTracker).toBeInstanceOf(NodeDoneTracker);
+      expect(firstTracker.done).toBe(false);
+
+      const unmountsAfterMount = childUnmountCount;
+
+      await act(async () => {
+        incrementChildState();
+        setChildDone(true);
+      });
+
+      expect(rendered.getByTestId("child-count")).toHaveTextContent("1");
+      expect(firstTracker.done).toBe(true);
+
+      await act(async () => {
+        setChildDone(false);
+      });
+      expect(firstTracker.done).toBe(false);
+
+      await act(async () => {
+        forceRefresh();
+      });
+
+      const secondTracker = currentTracker;
+      expect(secondTracker).toBeInstanceOf(NodeDoneTracker);
+      expect(secondTracker).not.toBe(firstTracker);
+      expect(childUnmountCount).toBe(unmountsAfterMount);
+      expect(rendered.getByTestId("child-count")).toHaveTextContent("1");
+      expect(secondTracker.done).toBe(false);
+
+      await act(async () => {
+        setChildDone(true);
+      });
+
+      expect(secondTracker.done).toBe(true);
     });
   });
 });
