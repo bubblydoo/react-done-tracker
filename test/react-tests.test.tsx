@@ -6,6 +6,7 @@ import {
   useDoneTracker,
   DoneTrackedSuspense,
   DoneTrackerProvider,
+  LeafDoneTracker,
   NodeDoneTracker,
   useNodeDoneTracker,
 } from "../src";
@@ -318,6 +319,44 @@ suite("React Tests", () => {
       render(<DoubleEffect />);
 
       expect(effectCount).toBe(reactStrictMode ? 2 : 1);
+    });
+
+    test("attaches only one listener per event type from parent to child", async () => {
+      let childTracker: LeafDoneTracker | undefined;
+
+      function Child() {
+        childTracker = useDoneTracker({
+          name: "Child",
+          done: false,
+        });
+
+        return <div>Child</div>;
+      }
+
+      const doneTracker = new NodeDoneTracker();
+
+      const { unmount } = render(
+        <DoneTrackerProvider doneTracker={doneTracker}>
+          <Child />
+        </DoneTrackerProvider>
+      );
+
+      expect(childTracker).toBeDefined();
+      expect(childTracker!.doneListeners).toHaveLength(1);
+      expect(childTracker!.abortListeners).toHaveLength(1);
+      expect(childTracker!.errorListeners).toHaveLength(1);
+      expect(childTracker!.resetListeners).toHaveLength(1);
+
+      await act(async () => {
+        unmount();
+        await Promise.resolve();
+      });
+
+      expect(childTracker!.aborted).toBe(true);
+      expect(childTracker!.doneListeners).toHaveLength(0);
+      expect(childTracker!.abortListeners).toHaveLength(0);
+      expect(childTracker!.errorListeners).toHaveLength(0);
+      expect(childTracker!.resetListeners).toHaveLength(0);
     });
   });
 });

@@ -342,4 +342,123 @@ suite("Core Tests", () => {
     expect(parent.done).toBe(true);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
+
+  test("adding the same child twice does not attach duplicate listeners or duplicate handling", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const child = new LeafDoneTracker("Child");
+
+    parent.add(child);
+    parent.add(child);
+
+    expect(child.doneListeners).toHaveLength(1);
+    expect(child.abortListeners).toHaveLength(1);
+    expect(child.errorListeners).toHaveLength(1);
+    expect(child.resetListeners).toHaveLength(1);
+
+    const checkSpy = vi.spyOn(parent, "checkAndDispatchState");
+    let parentDoneCount = 0;
+    parent.addEventListener("done", () => {
+      parentDoneCount++;
+    });
+
+    child.signalDone();
+
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(parentDoneCount).toBe(1);
+    expect(parent.done).toBe(true);
+  });
+
+  test("re-adding an already-added child does not spuriously reset a done or errored parent", () => {
+    const doneParent = new NodeDoneTracker("DoneParent");
+    const doneChild = new LeafDoneTracker("DoneChild");
+    doneParent.add(doneChild);
+    doneChild.signalDone();
+    expect(doneParent.done).toBe(true);
+
+    let doneParentResets = 0;
+    doneParent.addEventListener("reset", () => {
+      doneParentResets++;
+    });
+
+    doneParent.add(doneChild);
+    expect(doneParent.done).toBe(true);
+    expect(doneParentResets).toBe(0);
+    expect(doneChild.doneListeners).toHaveLength(1);
+    expect(doneChild.abortListeners).toHaveLength(1);
+    expect(doneChild.errorListeners).toHaveLength(1);
+    expect(doneChild.resetListeners).toHaveLength(1);
+
+    const erroredParent = new NodeDoneTracker("ErroredParent");
+    const erroredChild = new LeafDoneTracker("ErroredChild");
+    erroredParent.add(erroredChild);
+    erroredChild.signalError(new Error("boom"));
+    expect(erroredParent.errored).toBe(true);
+
+    let erroredParentResets = 0;
+    erroredParent.addEventListener("reset", () => {
+      erroredParentResets++;
+    });
+
+    erroredParent.add(erroredChild);
+    expect(erroredParent.errored).toBe(true);
+    expect(erroredParentResets).toBe(0);
+    expect(erroredChild.doneListeners).toHaveLength(1);
+    expect(erroredChild.abortListeners).toHaveLength(1);
+    expect(erroredChild.errorListeners).toHaveLength(1);
+    expect(erroredChild.resetListeners).toHaveLength(1);
+  });
+
+  test("aborting a child removes parent listeners from the child", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const child = new LeafDoneTracker("Child");
+
+    parent.add(child);
+    expect(child.doneListeners).toHaveLength(1);
+    expect(child.abortListeners).toHaveLength(1);
+    expect(child.errorListeners).toHaveLength(1);
+    expect(child.resetListeners).toHaveLength(1);
+
+    child.abort();
+
+    expect(child.doneListeners).toHaveLength(0);
+    expect(child.abortListeners).toHaveLength(0);
+    expect(child.errorListeners).toHaveLength(0);
+    expect(child.resetListeners).toHaveLength(0);
+  });
+
+  test("aborting a child removes only parent listeners and never removes unrelated listeners", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const child = new LeafDoneTracker("Child");
+
+    const otherDone = vi.fn();
+    const otherAbort = vi.fn();
+    const otherError = vi.fn();
+    const otherReset = vi.fn();
+
+    child.addEventListener("done", otherDone);
+    child.addEventListener("abort", otherAbort);
+    child.addEventListener("error", otherError);
+    child.addEventListener("reset", otherReset);
+
+    parent.add(child);
+    expect(child.doneListeners).toHaveLength(2);
+    expect(child.abortListeners).toHaveLength(2);
+    expect(child.errorListeners).toHaveLength(2);
+    expect(child.resetListeners).toHaveLength(2);
+
+    child.abort();
+
+    expect(child.doneListeners).toEqual(new Set([otherDone]));
+    expect(child.abortListeners).toEqual(new Set([otherAbort]));
+    expect(child.errorListeners).toEqual(new Set([otherError]));
+    expect(child.resetListeners).toEqual(new Set([otherReset]));
+    expect(otherAbort).toHaveBeenCalledTimes(1);
+
+    // Aborting again must not call removeEventListener a second time
+    child.abort();
+    expect(child.doneListeners).toEqual(new Set([otherDone]));
+    expect(child.abortListeners).toEqual(new Set([otherAbort]));
+    expect(child.errorListeners).toEqual(new Set([otherError]));
+    expect(child.resetListeners).toEqual(new Set([otherReset]));
+  });
 });
