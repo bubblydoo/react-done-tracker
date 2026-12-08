@@ -50,7 +50,7 @@ export default {
   title: "Tests/Empty node using skip",
   component: Tree,
   decorators: [
-    ContextualStoryDecorator({ ...actions, disableStrictMode: true }),
+    ContextualStoryDecorator(actions),
     RunBeforeRenderDecorator(actionsMockClear),
   ],
 } as Meta;

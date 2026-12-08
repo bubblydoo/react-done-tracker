@@ -1,7 +1,7 @@
+import { useEffect } from "react";
 import { DoneTrackerError } from "./done-tracker-error";
 import { NodeDoneTracker } from "./node-done-tracker";
 import { useDoneTrackerRaw } from "./use-done-tracker-raw";
-import { useTemporarilySkipNodeDoneTracker } from "./use-temporarily-skip-node-done-tracker";
 
 export const useImperativeNodeDoneTracker = (
   doneTracker: NodeDoneTracker,
@@ -26,12 +26,13 @@ export const useImperativeNodeDoneTracker = (
       "Falsy doneTracker passed to useImperativeNodeDoneTracker"
     );
 
-  const localDoneTracker = useDoneTrackerRaw(doneTracker, "node", name);
+  const localDoneTracker = useDoneTrackerRaw(doneTracker, "node", name, {
+    skip,
+  });
 
-  useTemporarilySkipNodeDoneTracker(localDoneTracker, skip);
-  // uncomment when we want to
-  // calculate doneness excessively
-  // localDoneTracker.checkAndDispatchState();
+  useEffect(() => {
+    localDoneTracker.skip = skip;
+  }, [localDoneTracker, skip]);
 
   return localDoneTracker;
 };

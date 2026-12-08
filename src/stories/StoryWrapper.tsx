@@ -1,4 +1,4 @@
-import { Decorator } from "@storybook/react";
+import { Decorator } from "@storybook/react-vite";
 import React, { useCallback, useEffect, useReducer, useState } from "react";
 import { DoneTracker } from "../done-tracker-interface";
 import { DoneTrackerProvider } from "../done-tracker-provider";

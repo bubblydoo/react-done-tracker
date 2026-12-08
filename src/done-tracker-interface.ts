@@ -1,16 +1,17 @@
 export interface DoneTrackerEventMap {
-  "done": [],
-  "abort": [],
-  "error": [unknown, DoneTracker],
-  "reset": [],
-  "change": [],
+  done: [];
+  abort: [];
+  error: [unknown, DoneTracker];
+  reset: [];
 }
 
-export type DoneTrackerListener<K extends keyof DoneTrackerEventMap> = (data: DoneTrackerEventMap[K]) => any
+export type DoneTrackerListener<K extends keyof DoneTrackerEventMap> = (
+  data: DoneTrackerEventMap[K]
+) => any;
 
 /**
- * Keeps track of "doneness" of a component tree
- * A DoneTracker is done when all of its children are done
+ * Keeps track of "doneness" of a component tree.
+ * A DoneTracker is done when all of its children are done.
  */
 export interface DoneTracker {
   readonly id: string | number;
@@ -26,14 +27,23 @@ export interface DoneTracker {
   readonly erroredAt: number | null;
   readonly pendingAt: number;
 
-  addEventListener<K extends keyof DoneTrackerEventMap>(event: K, listener: DoneTrackerListener<K>): void;
+  addEventListener<K extends keyof DoneTrackerEventMap>(
+    event: K,
+    listener: DoneTrackerListener<K>
+  ): void;
 
-  removeEventListener<K extends keyof DoneTrackerEventMap>(event: K, listener: DoneTrackerListener<K>): void;
+  removeEventListener<K extends keyof DoneTrackerEventMap>(
+    event: K,
+    listener: DoneTrackerListener<K>
+  ): void;
 
+  attach?(child: DoneTracker): () => void;
   add?(child: DoneTracker): void;
   remove?(child: DoneTracker): void;
   abort(): void;
   reset(): void;
+  flush?(): void;
+  whenDone(): Promise<void>;
 
   log?(): void;
 }
