@@ -23,19 +23,21 @@ export const useImperativeDoneTracker = (
 
   const localDoneTracker = useDoneTrackerRaw(doneTracker, "leaf", name);
 
-  // we cannot use useLayoutEffect here because it might run in the same microtask as the render,
-  // which would fail the ImmediatelyDoneWithChildren test
-
-  // useEffect is used because the leaf might not be added to the parent yet
   useEffect(() => {
     if (error) {
+      if (localDoneTracker.done) {
+        localDoneTracker.reset();
+      }
       localDoneTracker.signalError(error);
     } else if (done) {
+      if (localDoneTracker.errored) {
+        localDoneTracker.reset();
+      }
       localDoneTracker.signalDone();
     } else {
-      // if pending and already done, reset
+      // if pending and already done/errored, reset
       if (localDoneTracker.done || localDoneTracker.errored) {
-        debug("Resetting because error and done both falsy", localDoneTracker.id)
+        debug("Resetting because error and done both falsy", localDoneTracker.id);
         localDoneTracker.reset();
       }
     }

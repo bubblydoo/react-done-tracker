@@ -1,4 +1,5 @@
-import React, { useEffect, useReducer, useState, use, act } from "react";
+import React, { Activity, useEffect, useReducer, useState, use, act } from "react";
+import { renderToString } from "react-dom/server";
 import { expect, test, describe, suite, vi } from "vitest";
 import { render as origRender } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
@@ -10,6 +11,7 @@ import {
   LeafDoneTracker,
   NodeDoneTracker,
   TrackDone,
+  TrackDoneRoot,
   useNodeDoneTracker,
   useRootDoneTracker,
   doneTrackSlowHookWithDelay,
@@ -26,7 +28,7 @@ suite("React Tests", () => {
       return origRender(...args);
     };
 
-    test("it is immediately done", () => {
+    test("it is immediately done", async () => {
       function ImmediatelyDone() {
         useDoneTracker({
           name: "Immediately Done",
@@ -38,16 +40,18 @@ suite("React Tests", () => {
 
       const doneTracker = new NodeDoneTracker();
 
-      render(
-        <DoneTrackerProvider doneTracker={doneTracker}>
-          <ImmediatelyDone />
-        </DoneTrackerProvider>
-      );
+      await act(async () => {
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <ImmediatelyDone />
+          </DoneTrackerProvider>
+        );
+      });
 
       expect(doneTracker.done).toBe(true);
     });
 
-    test("is done after 1 effect", () => {
+    test("is done after 1 effect", async () => {
       function DoneAfter1Effect() {
         const [done, setDone] = useState(false);
 
@@ -65,16 +69,18 @@ suite("React Tests", () => {
 
       const doneTracker = new NodeDoneTracker();
 
-      render(
-        <DoneTrackerProvider doneTracker={doneTracker}>
-          <DoneAfter1Effect />
-        </DoneTrackerProvider>
-      );
+      await act(async () => {
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <DoneAfter1Effect />
+          </DoneTrackerProvider>
+        );
+      });
 
       expect(doneTracker.done).toBe(true);
     });
 
-    test("it errors immediately", () => {
+    test("it errors immediately", async () => {
       const error = new Error("error");
 
       function ImmediatelyErroring() {
@@ -88,11 +94,13 @@ suite("React Tests", () => {
 
       const doneTracker = new NodeDoneTracker();
 
-      render(
-        <DoneTrackerProvider doneTracker={doneTracker}>
-          <ImmediatelyErroring />
-        </DoneTrackerProvider>
-      );
+      await act(async () => {
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <ImmediatelyErroring />
+          </DoneTrackerProvider>
+        );
+      });
 
       expect(doneTracker.error).toBe(error);
     });
@@ -293,11 +301,13 @@ suite("React Tests", () => {
         resetCount++;
       });
 
-      render(
-        <DoneTrackerProvider doneTracker={doneTracker}>
-          <Tree />
-        </DoneTrackerProvider>
-      );
+      await act(async () => {
+        render(
+          <DoneTrackerProvider doneTracker={doneTracker}>
+            <Tree />
+          </DoneTrackerProvider>
+        );
+      });
 
       expect(doneTracker.errored).toBe(true);
       expect(doneTracker.error).toBe(error);
@@ -570,7 +580,7 @@ suite("React Tests", () => {
       expect(effectCount).toBe(reactStrictMode ? 2 : 1);
     });
 
-    test("attaches only one listener per event type from parent to child", async () => {
+    test("attaches parent link once and detaches cleanly on unmount without aborting", async () => {
       let childTracker: LeafDoneTracker | undefined;
 
       function Child() {
@@ -591,24 +601,21 @@ suite("React Tests", () => {
       );
 
       expect(childTracker).toBeDefined();
-      expect(childTracker!.doneListeners).toHaveLength(1);
-      expect(childTracker!.abortListeners).toHaveLength(1);
-      expect(childTracker!.errorListeners).toHaveLength(1);
-      expect(childTracker!.resetListeners).toHaveLength(1);
+      expect((doneTracker as any).children.size).toBe(1);
+      expect(childTracker!._parents.size).toBe(1);
+      expect(childTracker!.doneListeners).toHaveLength(0);
 
       await act(async () => {
         unmount();
         await Promise.resolve();
       });
 
-      expect(childTracker!.aborted).toBe(true);
-      expect(childTracker!.doneListeners).toHaveLength(0);
-      expect(childTracker!.abortListeners).toHaveLength(0);
-      expect(childTracker!.errorListeners).toHaveLength(0);
-      expect(childTracker!.resetListeners).toHaveLength(0);
+      expect((doneTracker as any).children.size).toBe(0);
+      expect(childTracker!._parents.size).toBe(0);
+      expect(childTracker!.aborted).toBe(false);
     });
 
-    test("cancels unsetting skip when skip flips to true before microtask runs", async () => {
+    test("respects skip flipping to true before microtask flush runs", async () => {
       let node!: NodeDoneTracker;
 
       function SkippableNode({ skip }: { skip: boolean }) {
@@ -630,7 +637,7 @@ suite("React Tests", () => {
       node.addEventListener("done", onNodeDone);
 
       // Microtask from initial render has not run yet
-      expect(node.skip).toBe(true);
+      expect(node.skip).toBe(false);
       expect(node.done).toBe(false);
 
       // Synchronously flip skip to true before the queued microtask executes
@@ -664,7 +671,7 @@ suite("React Tests", () => {
       expect(onParentDone).toHaveBeenCalledTimes(1);
     });
 
-    test("cancels unsetting skip when unmounted before microtask runs", async () => {
+    test("detaching before microtask flush does not fire done on unmounted node", async () => {
       let node!: NodeDoneTracker;
 
       function SkippableNode({ skip }: { skip: boolean }) {
@@ -683,20 +690,18 @@ suite("React Tests", () => {
       const onNodeDone = vi.fn();
       node.addEventListener("done", onNodeDone);
 
-      expect(node.skip).toBe(true);
       expect(node.done).toBe(false);
 
       unmount();
 
       await new Promise<void>((resolve) => queueMicrotask(resolve));
 
-      expect(node.skip).toBe(true);
       expect(node.done).toBe(false);
       expect(onNodeDone).not.toHaveBeenCalled();
-      expect(node.aborted).toBe(true);
+      expect((parent as any).children.size).toBe(0);
     });
 
-    test("cancels unsetting skip when doneTracker changes before microtask runs", async () => {
+    test("updating node name keeps the same tracker instance and updates name cleanly", async () => {
       let currentNode!: NodeDoneTracker;
 
       function NamedNode({ name }: { name: string }) {
@@ -713,11 +718,7 @@ suite("React Tests", () => {
       );
 
       const firstNode = currentNode;
-      const onFirstDone = vi.fn();
-      firstNode.addEventListener("done", onFirstDone);
-
-      expect(firstNode.skip).toBe(true);
-      expect(firstNode.done).toBe(false);
+      expect(firstNode.name).toBe("First");
 
       rerender(
         <DoneTrackerProvider doneTracker={parent}>
@@ -725,18 +726,12 @@ suite("React Tests", () => {
         </DoneTrackerProvider>
       );
 
-      const secondNode = currentNode;
-      expect(secondNode).not.toBe(firstNode);
+      expect(currentNode).toBe(firstNode);
+      expect(currentNode.name).toBe("Second");
 
       await new Promise<void>((resolve) => queueMicrotask(resolve));
 
-      expect(firstNode.skip).toBe(true);
-      expect(firstNode.done).toBe(false);
-      expect(onFirstDone).not.toHaveBeenCalled();
-      expect(firstNode.aborted).toBe(true);
-
-      expect(secondNode.skip).toBe(false);
-      expect(secondNode.done).toBe(true);
+      expect(currentNode.done).toBe(true);
       expect(parent.done).toBe(true);
     });
 
@@ -776,7 +771,7 @@ suite("React Tests", () => {
 
         const renderAndGetTrackerName = (useWrapped: (v: number) => number) => {
           const doneTracker = new NodeDoneTracker();
-          const addSpy = vi.spyOn(doneTracker, "add");
+          const attachSpy = vi.spyOn(doneTracker, "attach");
 
           function TestComp() {
             useWrapped(1);
@@ -789,8 +784,8 @@ suite("React Tests", () => {
             </DoneTrackerProvider>
           );
 
-          expect(addSpy).toHaveBeenCalled();
-          return addSpy.mock.calls[0]![0].name;
+          expect(attachSpy).toHaveBeenCalled();
+          return attachSpy.mock.calls[0]![0].name;
         };
 
         expect(renderAndGetTrackerName(useWithCustomNameOnNamed)).toBe(
@@ -847,7 +842,7 @@ suite("React Tests", () => {
 
         const renderAndGetTrackerName = (useWrapped: (v: number) => number) => {
           const doneTracker = new NodeDoneTracker();
-          const addSpy = vi.spyOn(doneTracker, "add");
+          const attachSpy = vi.spyOn(doneTracker, "attach");
 
           function TestComp() {
             useWrapped(1);
@@ -860,8 +855,8 @@ suite("React Tests", () => {
             </DoneTrackerProvider>
           );
 
-          expect(addSpy).toHaveBeenCalled();
-          return addSpy.mock.calls[0]![0].name;
+          expect(attachSpy).toHaveBeenCalled();
+          return attachSpy.mock.calls[0]![0].name;
         };
 
         expect(renderAndGetTrackerName(useWithCustomNameOnNamed)).toBe(
@@ -1771,6 +1766,182 @@ suite("React Tests", () => {
         expect(onDone).toHaveBeenCalledTimes(2);
         expect(onDone).toHaveBeenLastCalledWith(pendingTracker2);
       });
+    });
+
+    test("DoneTrackedSuspense waits for nested done-tracked children after unsuspending", async () => {
+      const pwr = promiseWithResolvers<void>();
+      let setChildDone!: (v: boolean) => void;
+
+      function SuspendedWithChild() {
+        use(pwr.promise);
+        const [done, setDone] = useState(false);
+        setChildDone = setDone;
+        useDoneTracker({ name: "Inner DOM Child", done });
+        return <div>inner: {done ? "done" : "pending"}</div>;
+      }
+
+      const root = new NodeDoneTracker("Root");
+      const onDone = vi.fn();
+      root.addEventListener("done", onDone);
+
+      await act(async () => {
+        render(
+          <DoneTrackerProvider doneTracker={root}>
+            <DoneTrackedSuspense fallback={<div>loading</div>}>
+              <SuspendedWithChild />
+            </DoneTrackedSuspense>
+          </DoneTrackerProvider>
+        );
+      });
+
+      expect(root.done).toBe(false);
+      expect(onDone).not.toHaveBeenCalled();
+
+      // Unsuspend into pending child: root must stay pending (no premature done!)
+      await act(async () => {
+        pwr.resolve();
+      });
+
+      expect(root.done).toBe(false);
+      expect(onDone).not.toHaveBeenCalled();
+
+      // Finish inner child: now root becomes done
+      await act(async () => {
+        setChildDone(true);
+      });
+
+      expect(root.done).toBe(true);
+      expect(onDone).toHaveBeenCalledTimes(1);
+    });
+
+    test("supports React 19 <Activity mode='hidden'> -> 'visible' without corrupting trackers", async () => {
+      let setLeafDone!: (v: boolean) => void;
+
+      function HiddenableLeaf() {
+        const [done, setDone] = useState(false);
+        setLeafDone = setDone;
+        useDoneTracker({ name: "ActivityLeaf", done });
+        return <div>leaf: {done ? "done" : "pending"}</div>;
+      }
+
+      function App({ mode }: { mode: "visible" | "hidden" }) {
+        return (
+          <Activity mode={mode}>
+            <HiddenableLeaf />
+          </Activity>
+        );
+      }
+
+      const root = new NodeDoneTracker("Root");
+
+      const { rerender } = await act(async () =>
+        render(
+          <DoneTrackerProvider doneTracker={root}>
+            <App mode="visible" />
+          </DoneTrackerProvider>
+        )
+      );
+
+      expect(root.done).toBe(false);
+      expect((root as any).children.size).toBe(1);
+
+      // Hide via <Activity>: detaches cleanly and root settles to done
+      await act(async () => {
+        rerender(
+          <DoneTrackerProvider doneTracker={root}>
+            <App mode="hidden" />
+          </DoneTrackerProvider>
+        );
+      });
+
+      expect((root as any).children.size).toBe(0);
+      expect(root.done).toBe(true);
+
+      // Reveal via <Activity>: reattaches the same tracker cleanly (not aborted!)
+      await act(async () => {
+        rerender(
+          <DoneTrackerProvider doneTracker={root}>
+            <App mode="visible" />
+          </DoneTrackerProvider>
+        );
+      });
+
+      expect((root as any).children.size).toBe(1);
+      expect(root.done).toBe(false);
+
+      await act(async () => {
+        setLeafDone(true);
+      });
+
+      expect(root.done).toBe(true);
+    });
+
+    test("invalidates parent.done synchronously when a child resets in the same commit", async () => {
+      let sawParentDoneInParentEffect: boolean | null = null;
+
+      function Child({ value }: { value: number }) {
+        const [settled, setSettled] = useState(value);
+        useDoneTracker({ name: "Child", done: settled === value });
+        useEffect(() => {
+          if (settled !== value) {
+            const id = setTimeout(() => setSettled(value), 50);
+            return () => clearTimeout(id);
+          }
+        }, [value, settled]);
+        return <div>{value}</div>;
+      }
+
+      function Parent({ value }: { value: number }) {
+        const node = useNodeDoneTracker({ name: "Parent" });
+        useEffect(() => {
+          sawParentDoneInParentEffect = node.done;
+        }, [node, value]);
+        return (
+          <DoneTrackerProvider doneTracker={node}>
+            <Child value={value} />
+          </DoneTrackerProvider>
+        );
+      }
+
+      const root = new NodeDoneTracker("Root");
+
+      const { rerender } = await act(async () =>
+        render(
+          <DoneTrackerProvider doneTracker={root}>
+            <Parent value={1} />
+          </DoneTrackerProvider>
+        )
+      );
+
+      expect(root.done).toBe(true);
+
+      // Updating value causes Child's useEffect to reset its leaf BEFORE Parent's useEffect runs.
+      // Parent's useEffect must immediately see node.done === false (same pattern as TransfoSvg).
+      await act(async () => {
+        rerender(
+          <DoneTrackerProvider doneTracker={root}>
+            <Parent value={2} />
+          </DoneTrackerProvider>
+        );
+      });
+
+      expect(sawParentDoneInParentEffect).toBe(false);
+      expect(root.done).toBe(false);
+    });
+
+    test("renders cleanly with React SSR renderToString", () => {
+      function SSRChild() {
+        useDoneTracker({ name: "SSRChild", done: false });
+        return <span>ssr-content</span>;
+      }
+
+      const html = renderToString(
+        <TrackDoneRoot doneTrackerName="SSRRoot">
+          <SSRChild />
+        </TrackDoneRoot>
+      );
+
+      expect(html).toContain("ssr-content");
     });
   });
 });

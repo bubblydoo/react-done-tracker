@@ -1,5 +1,12 @@
+export type DebugLevel = boolean | "vvv" | "vv" | "v";
+
 declare global {
-  // eslint-disable-next-line no-var
-  var __debug_react_done_tracker: boolean | 'vvv' | 'vv' | 'v';
+  var __debug_react_done_tracker: DebugLevel | undefined;
 }
-export const DEBUG = typeof globalThis === "object" && globalThis.__debug_react_done_tracker;
+
+export function getDebugLevel(): DebugLevel {
+  return (
+    (typeof globalThis === "object" && globalThis.__debug_react_done_tracker) ||
+    false
+  );
+}

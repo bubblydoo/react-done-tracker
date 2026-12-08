@@ -72,7 +72,7 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
 
   abort = () => {
     if (this.aborted) {
-      debug("Already aborted, not signaling aborted", this.id);
+      debug("Already aborted, not aborting", this.id);
       return;
     }
     if (this.done) {
@@ -88,6 +88,9 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
     );
     this._aborted = true;
     this.dispatchEvent("abort");
+    for (const parent of Array.from(this._parents)) {
+      parent.remove(this);
+    }
   };
 
   signalDone = () => {
@@ -104,9 +107,16 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
       return;
     }
     this._doneAt = performance.now();
-    log("✅ Signaling done", this.id, "after", this._doneAt - this._pendingAt, "ms");
+    log(
+      "✅ Signaling done",
+      this.id,
+      "after",
+      this._doneAt - this._pendingAt,
+      "ms"
+    );
     this._done = true;
     this.dispatchEvent("done");
+    this._scheduleParentsFlush();
   };
 
   signalError = (err: any) => {
@@ -123,10 +133,17 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
       return;
     }
     this._erroredAt = performance.now();
-    log("❌ Signaling errored", this.id, "after", this._erroredAt - this._pendingAt, "ms");
+    log(
+      "❌ Signaling errored",
+      this.id,
+      "after",
+      this._erroredAt - this._pendingAt,
+      "ms"
+    );
     this._error = err;
     this._errorSource = this;
     this.dispatchEvent("error", err, this);
+    this._scheduleParentsFlush();
   };
 
   reset = () => {
@@ -146,6 +163,11 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
     this._error = null;
     this._errorSource = undefined;
     this.dispatchEvent("reset");
+    // Mark ancestors pending synchronously so same-commit effects reading
+    // `parent.done` immediately see `false`, then schedule a microtask flush
+    // to reconcile any errored ancestors.
+    this._notifyParentsPending();
+    this._scheduleParentsFlush();
   };
 
   log = () => {
@@ -154,5 +176,5 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
     console.log(this);
     console.groupEnd();
     console.groupEnd();
-  }
+  };
 }

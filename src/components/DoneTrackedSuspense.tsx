@@ -1,50 +1,49 @@
 import React, {
   Suspense as OrigSuspense,
+  SuspenseProps,
   useCallback,
   useLayoutEffect,
   useState,
 } from "react";
-import { SuspenseProps } from "react";
-import { useDoneTracker } from "../use-done-tracker";
+import { DoneTrackerProvider } from "../done-tracker-provider";
+import { useNodeDoneTracker } from "../use-node-done-tracker";
 
-export function DoneTrackedSuspense(props: SuspenseProps) {
-  const { loaded, SuspenseWithState } = useSuspenseWithState();
-
-  useDoneTracker({ name: "DoneTrackedSuspense", done: loaded });
-
-  return <SuspenseWithState {...props} />;
-}
-
-function RunInUseEffect({ onEffect }: { onEffect: () => void }) {
+function LayoutSignal({ onMount }: { onMount: () => void }) {
   // have to use useLayoutEffect because useEffect doesn't run when unsuspended
   // e.g. rendered (useEffect fires) -> suspended -> rendered (useEffect does not fire)
-  useLayoutEffect(() => onEffect(), [onEffect]);
+  // (React's Suspense Offscreen fiber only disconnects/reconnects layout effects, not passive effects)
+  useLayoutEffect(() => {
+    onMount();
+  }, [onMount]);
   return null;
 }
 
-/** Hook that returns a Suspense component that is synced with a state */
-function useSuspenseWithState() {
+export function DoneTrackedSuspense({ fallback, children }: SuspenseProps) {
   const [loaded, setLoaded] = useState(false);
 
-  const setLoadedFalse = useCallback(() => setLoaded(false), []);
-  const setLoadedTrue = useCallback(() => setLoaded(true), []);
+  const onFallback = useCallback(() => setLoaded(false), []);
+  const onResolved = useCallback(() => setLoaded(true), []);
 
-  const SuspenseWithState = useCallback(
-    ({ fallback, children }: SuspenseProps) => (
+  // Model the Suspense boundary as a skipped node while suspended so any
+  // done-tracked children inside it also finish before the parent becomes done.
+  const doneTracker = useNodeDoneTracker({
+    name: "DoneTrackedSuspense",
+    skip: !loaded,
+  });
+
+  return (
+    <DoneTrackerProvider doneTracker={doneTracker}>
       <OrigSuspense
         fallback={
           <>
-            <RunInUseEffect onEffect={setLoadedFalse} />
+            <LayoutSignal onMount={onFallback} />
             {fallback}
           </>
         }
       >
-        <RunInUseEffect onEffect={setLoadedTrue} />
+        <LayoutSignal onMount={onResolved} />
         {children}
       </OrigSuspense>
-    ),
-    [setLoadedFalse, setLoadedTrue]
+    </DoneTrackerProvider>
   );
-
-  return { loaded, SuspenseWithState };
 }

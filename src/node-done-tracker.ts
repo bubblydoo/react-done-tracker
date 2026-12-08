@@ -1,24 +1,36 @@
-import { BaseDoneTracker } from "./base-done-tracker";
-import { DEBUG } from "./debug";
-import { DoneTracker, DoneTrackerListener } from "./done-tracker-interface";
+import { BaseDoneTracker, ParentTracker } from "./base-done-tracker";
+import { getDebugLevel } from "./debug";
+import { DoneTracker } from "./done-tracker-interface";
 import { getUniqueId } from "./get-unique-id";
 import { log, warn, debug, LOG_PREFIX } from "./log";
 
+export interface NodeDoneTrackerOptions {
+  skip?: boolean;
+}
+
 /**
- * Keeps track of "doneness" of a component tree
- * A DoneTracker is done when all of its children are done
+ * Keeps track of "doneness" of a component tree.
+ * A NodeDoneTracker is done when all of its children are done (and it is not skipped).
+ *
+ * State invalidation (`done -> pending`) propagates synchronously up the tree so
+ * effects in the same commit never observe a stale `done === true`, while
+ * completion / error evaluation (`_flushTree`) is coalesced into a single
+ * microtask at the root so sibling mounts, StrictMode double-effects, and
+ * simultaneous child updates never fire transient bogus "done" events.
  */
-export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
+export class NodeDoneTracker
+  extends BaseDoneTracker
+  implements DoneTracker, ParentTracker
+{
   private readonly children = new Set<DoneTracker>();
-  private readonly childCleanups = new Map<DoneTracker, () => void>();
   private readonly _id = getUniqueId();
   private _name: string | undefined;
-  /** All children done (except when ensured children and children.size === 0) */
   private _done = false;
   private _aborted = false;
   private _error: any = null;
   private _errorSource: DoneTracker | undefined;
-  public skip = false;
+  private _skip = false;
+  private _flushScheduled = false;
 
   private readonly _createdAt = performance.now();
   private _doneAt: number | null = null;
@@ -57,6 +69,26 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     return this._errorSource;
   }
 
+  get skip() {
+    return this._skip;
+  }
+
+  set skip(v: boolean) {
+    if (this._skip === v) return;
+    this._skip = v;
+    if (v) {
+      debug("Setting skip because it became true", this.id);
+      // Becoming skipped immediately invalidates `done` synchronously
+      this._markPending();
+      if (this.errored) {
+        this._scheduleFlush();
+      }
+    } else {
+      debug("Unsetting skip", this.id);
+      this._scheduleFlush();
+    }
+  }
+
   get createdAt() {
     return this._createdAt;
   }
@@ -73,110 +105,61 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     return this._pendingAt;
   }
 
-  private get isFinalState() {
-    return this.error || this.done || this.aborted;
-  }
-
-  constructor(name?: string) {
+  constructor(name?: string, options?: NodeDoneTrackerOptions) {
     super();
     if (name) this._name = name;
+    if (options?.skip) this._skip = true;
     log("🍼 Created", performance.now(), this.id);
   }
 
-  add = (child: DoneTracker) => {
+  /**
+   * Symmetric attach/detach — safe under StrictMode and `<Activity>`.
+   * Returns a cleanup function that removes `child` without aborting it.
+   */
+  attach = (child: DoneTracker): (() => void) => {
     if (this.children.has(child)) {
       debug(
         "Child already added to",
         this.id,
-        "ignoring duplicate add",
+        "ignoring duplicate attach",
         child.id
       );
-      return;
+      return () => this.remove(child);
     }
-    if (this.done) {
-      log(
-        "Parent already done while adding child",
-        this.id,
-        "while adding",
-        child.id,
-        "resetting parent"
-      );
-      this.reset();
-    }
+
     this.children.add(child);
+    if (child instanceof BaseDoneTracker) {
+      child._attachParent(this);
+    }
     log("🍴 Added", this.id, "->", child.id);
 
-    const onDone: DoneTrackerListener<"done"> = () => {
-      if (this.isFinalState) return;
-      debug("Received done", this.id, "from", child.id);
-      this.checkAndDispatchState();
-    };
-    const onAbort: DoneTrackerListener<"abort"> = () => {
-      debug("Child of", this.id, "aborted, deleting", child.id);
-      this.children.delete(child);
-      const cleanup = this.childCleanups.get(child);
-      if (cleanup) {
-        this.childCleanups.delete(child);
-        cleanup();
-      }
-      if (this.aborted || this.done) return;
-      if (this.errored) {
-        const wasErrorSource =
-          child.errored &&
-          (this._errorSource === child ||
-            !Array.from(this.children).some(
-              (c) => c.errored && c.errorSource === this._errorSource
-            ));
-        if (!wasErrorSource) return;
-        this.reset();
-      }
-      this.checkAndDispatchState();
-    };
-    const onError: DoneTrackerListener<"error"> = ([err, source]) => {
-      log("❌ Received error", this.id, err, "from", source.id);
-      if (this.isFinalState) return;
-      this.checkAndDispatchState();
-    };
-    const onReset: DoneTrackerListener<"reset"> = () => {
-      debug("Child of", this.id, "resetted");
-      const canReset = this.done || this.error;
-      if (!canReset) return;
-      this.reset();
-    };
-
-    child.addEventListener("done", onDone);
-    child.addEventListener("abort", onAbort);
-    child.addEventListener("error", onError);
-    child.addEventListener("reset", onReset);
-
-    this.childCleanups.set(child, () => {
-      child.removeEventListener("done", onDone);
-      child.removeEventListener("abort", onAbort);
-      child.removeEventListener("error", onError);
-      child.removeEventListener("reset", onReset);
-    });
-
-    if (child.done) {
-      debug("Child was already done when added", child.id);
-      this.checkAndDispatchState();
+    // If a non-done child attaches while we were done, invalidate `done` synchronously
+    // so effects later in this commit immediately see `done === false`.
+    if (this._done && !child.done) {
+      this._markPending();
     }
-    if (child.error) {
-      debug("Child was already errored when added", child.id);
-      this.checkAndDispatchState();
-    }
+
+    this._scheduleFlush();
+    return () => this.remove(child);
   };
 
+  /** Alias for `attach` kept for backwards compatibility */
+  add = (child: DoneTracker) => {
+    this.attach(child);
+  };
+
+  /**
+   * Detaches `child` without aborting or mutating `child`'s state.
+   * Schedules a flush so removing a pending or errored child reconciles the parent.
+   */
   remove = (child: DoneTracker) => {
-    const cleanup = this.childCleanups.get(child);
-    if (cleanup) {
-      cleanup();
-      this.childCleanups.delete(child);
+    if (child instanceof BaseDoneTracker) {
+      child._detachParent(this);
     }
     const removed = this.children.delete(child);
     if (!removed) return;
     debug("Removed", child.id, "from", this.id);
-    if (this.isFinalState) return;
-    this.checkAndDispatchState();
+    this._scheduleFlush();
   };
 
   abort = () => {
@@ -197,6 +180,9 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     );
     this._aborted = true;
     this.dispatchEvent("abort");
+    for (const parent of Array.from(this._parents)) {
+      parent.remove(this);
+    }
     Array.from(this.children).forEach((child) => !child.done && child.abort());
   };
 
@@ -217,45 +203,123 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     this._error = null;
     this._errorSource = undefined;
     this.dispatchEvent("reset");
+    this._notifyParentsPending();
+    this._scheduleParentsFlush();
   };
 
   /**
-   * We go through the children and check if they are done or errored.
-   * If so, we save this state locally.
-   * Then we dispatch that state to the parent done tracker,
-   * which will in turn also check and dispatch their state.
+   * Synchronously marks this node (and any done ancestors) as not done.
+   * Does not clear errors — error recovery is reconciled in `_flushTree` so
+   * unrelated sibling additions never wipe an active error.
+   * @internal
+   */
+  _markPending() {
+    if (this._aborted || !this._done) return;
+    this._done = false;
+    this._pendingAt = performance.now();
+    log(
+      "🔄 Reset",
+      this.id,
+      "after",
+      this._pendingAt - (this._doneAt || this._createdAt),
+      "ms"
+    );
+    this.dispatchEvent("reset");
+    this._notifyParentsPending();
+  }
+
+  /**
+   * Schedules a single microtask flush at the root(s) of this subtree.
+   * @internal
+   */
+  _scheduleFlush() {
+    if (this._parents.size > 0) {
+      this._scheduleParentsFlush();
+      return;
+    }
+    if (this._flushScheduled) return;
+    this._flushScheduled = true;
+    queueMicrotask(() => {
+      this._flushScheduled = false;
+      this._flushTree();
+    });
+  }
+
+  /**
+   * Synchronously flushes the tree from its root(s) right now.
+   * Useful in unit tests or imperative callers that want immediate evaluation
+   * instead of waiting for the microtask checkpoint.
+   */
+  flush = () => {
+    if (this._parents.size > 0) {
+      for (const parent of this._parents) {
+        if (parent instanceof NodeDoneTracker) {
+          parent.flush();
+        }
+      }
+      return;
+    }
+    this._flushScheduled = false;
+    this._flushTree();
+  };
+
+  /**
+   * Schedules a coalesced microtask evaluation of this tracker's tree.
+   * Kept for backwards compatibility with callers that manually triggered checks.
    */
   checkAndDispatchState = () => {
-    if (this.skip) {
-      log("🚧 Not checking state because skipped", this.id);
-      return;
-    }
-    if (this._done) {
-      log("🧮 Not checking state because already done", this.id);
-      return;
-    }
-    if (this._error) {
-      log("🧮 Not checking state because already errored", this.id);
-      return;
-    }
+    this._scheduleFlush();
+  };
+
+  /**
+   * Evaluates this subtree bottom-up and dispatches at most one state transition
+   * per node whose derived state actually changed.
+   * @internal
+   */
+  _flushTree() {
     if (this._aborted) {
       log("🧮 Not checking state because aborted", this.id);
       return;
     }
 
-    if (DEBUG === "vvv" || DEBUG === "vv") {
+    // Flush child nodes bottom-up first so their `done` / `errored` state is fresh
+    const children = Array.from(this.children);
+    for (const child of children) {
+      if (child instanceof NodeDoneTracker) {
+        child._flushTree();
+      }
+    }
+
+    if (this._skip) {
+      log("🚧 Not checking state because skipped", this.id);
+      if (this._done || this._error) {
+        this._done = false;
+        this._error = null;
+        this._errorSource = undefined;
+        this._pendingAt = performance.now();
+        this.dispatchEvent("reset");
+      }
+      return;
+    }
+
+    const debugLevel = getDebugLevel();
+    if (debugLevel === "vvv" || debugLevel === "vv") {
       console.groupCollapsed(LOG_PREFIX, "🧮 Calculating doneness", this.id);
-      this.log(DEBUG);
+      this.log(debugLevel);
       console.groupEnd();
     } else {
       log("🧮 Calculating doneness", this.id);
     }
 
-    const children = Array.from(this.children);
-
     const erroredChild = children.find((child) => child.errored);
 
     if (erroredChild) {
+      const sameError =
+        this._error === erroredChild.error &&
+        this._errorSource === erroredChild.errorSource;
+      if (sameError) return;
+
+      this._done = false;
       this._error = erroredChild.error;
       this._errorSource = erroredChild.errorSource;
       this._erroredAt = performance.now();
@@ -266,18 +330,45 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
         this._erroredAt - this._pendingAt,
         "ms"
       );
-      this.dispatchEvent("error", this.error, this.errorSource!);
+      this.dispatchEvent("error", this._error, this._errorSource!);
       return;
     }
 
-    const nDoneChildren = children.filter((child) => child.done).length;
-    const allChildrenDone = nDoneChildren === this.children.size;
-    if (!allChildrenDone) return;
-    this._done = true;
-    this._doneAt = performance.now();
-    log("✅ All done", this.id, "after", this._doneAt - this._pendingAt, "ms");
-    this.dispatchEvent("done");
-  };
+    const allChildrenDone = children.every((child) => child.done);
+
+    if (allChildrenDone) {
+      if (this._done && !this._error) return;
+      this._error = null;
+      this._errorSource = undefined;
+      this._done = true;
+      this._doneAt = performance.now();
+      log(
+        "✅ All done",
+        this.id,
+        "after",
+        this._doneAt - this._pendingAt,
+        "ms"
+      );
+      this.dispatchEvent("done");
+      return;
+    }
+
+    // Pending (at least one child is pending and none are errored)
+    if (this._done || this._error) {
+      this._done = false;
+      this._error = null;
+      this._errorSource = undefined;
+      this._pendingAt = performance.now();
+      log(
+        "🔄 Reset",
+        this.id,
+        "after",
+        this._pendingAt - (this._doneAt || this._erroredAt || this._createdAt),
+        "ms"
+      );
+      this.dispatchEvent("reset");
+    }
+  }
 
   log = (level: "vvv" | "vv" | "v" = "v") => {
     const nDoneChildren = Array.from(this.children)
@@ -289,8 +380,8 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
       this.id,
       this.done ? "done" : "not done",
       `${nDoneChildren}/${this.children.size}`,
-      this.skip ? "(skipped)" : "(not skipped)"
-    ]
+      this.skip ? "(skipped)" : "(not skipped)",
+    ];
 
     if (level === "v") {
       console.log(...mainLog);
