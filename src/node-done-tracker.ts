@@ -73,10 +73,6 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     return this._pendingAt;
   }
 
-  private get isFinalState() {
-    return this.error || this.done || this.aborted;
-  }
-
   constructor(name?: string) {
     super();
     if (name) this._name = name;
@@ -107,34 +103,15 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     log("🍴 Added", this.id, "->", child.id);
 
     const onDone: DoneTrackerListener<"done"> = () => {
-      if (this.isFinalState) return;
       debug("Received done", this.id, "from", child.id);
       this.checkAndDispatchState();
     };
     const onAbort: DoneTrackerListener<"abort"> = () => {
-      debug("Child of", this.id, "aborted, deleting", child.id);
-      this.children.delete(child);
-      const cleanup = this.childCleanups.get(child);
-      if (cleanup) {
-        this.childCleanups.delete(child);
-        cleanup();
-      }
-      if (this.aborted || this.done) return;
-      if (this.errored) {
-        const wasErrorSource =
-          child.errored &&
-          (this._errorSource === child ||
-            !Array.from(this.children).some(
-              (c) => c.errored && c.errorSource === this._errorSource
-            ));
-        if (!wasErrorSource) return;
-        this.reset();
-      }
-      this.checkAndDispatchState();
+      debug("Child of", this.id, "aborted, removing", child.id);
+      this.remove(child);
     };
     const onError: DoneTrackerListener<"error"> = ([err, source]) => {
       log("❌ Received error", this.id, err, "from", source.id);
-      if (this.isFinalState) return;
       this.checkAndDispatchState();
     };
     const onReset: DoneTrackerListener<"reset"> = () => {
@@ -169,13 +146,23 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
   remove = (child: DoneTracker) => {
     const cleanup = this.childCleanups.get(child);
     if (cleanup) {
-      cleanup();
       this.childCleanups.delete(child);
+      cleanup();
     }
     const removed = this.children.delete(child);
     if (!removed) return;
     debug("Removed", child.id, "from", this.id);
-    if (this.isFinalState) return;
+    if (this.aborted || this.done) return;
+    if (this.errored) {
+      const wasErrorSource =
+        child.errored &&
+        (this._errorSource === child ||
+          !Array.from(this.children).some(
+            (c) => c.errored && c.errorSource === this._errorSource
+          ));
+      if (!wasErrorSource) return;
+      this.reset();
+    }
     this.checkAndDispatchState();
   };
 
