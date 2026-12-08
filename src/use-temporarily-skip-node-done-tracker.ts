@@ -43,13 +43,18 @@ export const useTemporarilySkipNodeDoneTracker = (
       }
       return;
     }
+    let cancelled = false;
     // queueMicrotask is needed to make sure this runs
     // after the double render and thus
     // after all the possibly aborted/reset children (which also use useEffect)
     queueMicrotaskOrAsap(() => {
+      if (cancelled) return;
       debug("Unsetting skip", doneTracker.id);
       doneTracker.skip = false;
       doneTracker.checkAndDispatchState();
     });
+    return () => {
+      cancelled = true;
+    };
   }, [doneTracker, skip]);
 };
