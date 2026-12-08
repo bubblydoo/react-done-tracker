@@ -74,8 +74,12 @@ export function useDoneTrackerRaw<
       queueMicrotaskOrAsap(() => {
         const references = decreaseRefs(localDoneTracker);
 
-        if (!localDoneTracker.done && references <= 0) {
-          localDoneTracker.abort();
+        if (references <= 0) {
+          if (!localDoneTracker.done) {
+            localDoneTracker.abort();
+          } else {
+            doneTracker.remove(localDoneTracker);
+          }
         }
       });
     };

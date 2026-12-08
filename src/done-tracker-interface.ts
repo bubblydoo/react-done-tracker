@@ -31,6 +31,7 @@ export interface DoneTracker {
   removeEventListener<K extends keyof DoneTrackerEventMap>(event: K, listener: DoneTrackerListener<K>): void;
 
   add?(child: DoneTracker): void;
+  remove?(child: DoneTracker): void;
   abort(): void;
   reset(): void;
 
