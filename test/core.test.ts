@@ -147,4 +147,84 @@ suite("Core Tests", () => {
     tracker.signalDone();
     expect(listener).toHaveBeenCalledTimes(1);
   });
+
+  test("NodeDoneTracker.abort() aborts pending children, does not dispatch done/error, and is idempotent", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const pendingChild = new LeafDoneTracker("PendingChild");
+    const doneChild = new LeafDoneTracker("DoneChild");
+    const nestedNode = new NodeDoneTracker("NestedNode");
+    const nestedLeaf = new LeafDoneTracker("NestedLeaf");
+
+    nestedNode.add(nestedLeaf);
+    parent.add(pendingChild);
+    parent.add(doneChild);
+    parent.add(nestedNode);
+    doneChild.signalDone();
+
+    const onParentAbort = vi.fn();
+    const onParentDone = vi.fn();
+    const onParentError = vi.fn();
+    const onPendingChildAbort = vi.fn();
+    const onDoneChildAbort = vi.fn();
+    const onNestedNodeAbort = vi.fn();
+    const onNestedLeafAbort = vi.fn();
+
+    parent.addEventListener("abort", onParentAbort);
+    parent.addEventListener("done", onParentDone);
+    parent.addEventListener("error", onParentError);
+    pendingChild.addEventListener("abort", onPendingChildAbort);
+    doneChild.addEventListener("abort", onDoneChildAbort);
+    nestedNode.addEventListener("abort", onNestedNodeAbort);
+    nestedLeaf.addEventListener("abort", onNestedLeafAbort);
+
+    parent.abort();
+
+    expect(parent.aborted).toBe(true);
+    expect(parent.done).toBe(false);
+    expect(parent.errored).toBe(false);
+    expect(pendingChild.aborted).toBe(true);
+    expect(doneChild.aborted).toBe(false);
+    expect(doneChild.done).toBe(true);
+    expect(nestedNode.aborted).toBe(true);
+    expect(nestedLeaf.aborted).toBe(true);
+
+    expect(onParentAbort).toHaveBeenCalledTimes(1);
+    expect(onParentDone).not.toHaveBeenCalled();
+    expect(onParentError).not.toHaveBeenCalled();
+    expect(onPendingChildAbort).toHaveBeenCalledTimes(1);
+    expect(onDoneChildAbort).not.toHaveBeenCalled();
+    expect(onNestedNodeAbort).toHaveBeenCalledTimes(1);
+    expect(onNestedLeafAbort).toHaveBeenCalledTimes(1);
+
+    // Second abort() is a no-op
+    parent.abort();
+
+    expect(onParentAbort).toHaveBeenCalledTimes(1);
+    expect(onParentDone).not.toHaveBeenCalled();
+    expect(onParentError).not.toHaveBeenCalled();
+    expect(onPendingChildAbort).toHaveBeenCalledTimes(1);
+    expect(onNestedNodeAbort).toHaveBeenCalledTimes(1);
+    expect(onNestedLeafAbort).toHaveBeenCalledTimes(1);
+  });
+
+  test("LeafDoneTracker.abort() is idempotent", () => {
+    const leaf = new LeafDoneTracker("Leaf");
+    const onAbort = vi.fn();
+    const onDone = vi.fn();
+    const onError = vi.fn();
+
+    leaf.addEventListener("abort", onAbort);
+    leaf.addEventListener("done", onDone);
+    leaf.addEventListener("error", onError);
+
+    leaf.abort();
+    leaf.abort();
+
+    expect(leaf.aborted).toBe(true);
+    expect(leaf.done).toBe(false);
+    expect(leaf.errored).toBe(false);
+    expect(onAbort).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

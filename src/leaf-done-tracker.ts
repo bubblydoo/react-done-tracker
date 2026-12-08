@@ -71,6 +71,10 @@ export class LeafDoneTracker extends BaseDoneTracker implements DoneTracker {
   }
 
   abort = () => {
+    if (this.aborted) {
+      debug("Already aborted, not signaling aborted", this.id);
+      return;
+    }
     if (this.done) {
       warn("Already done, can't abort", this.id);
       return;
