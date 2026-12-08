@@ -1,4 +1,4 @@
-import React, { MutableRefObject, useReducer } from "react";
+import React from "react";
 import { DoneTrackerProvider } from "../done-tracker-provider";
 import { NodeDoneTracker } from "../node-done-tracker";
 import { TrackComponentDoneProps } from "../track-component-done";
@@ -7,22 +7,15 @@ import { useRootDoneTracker } from "../use-root-done-tracker";
 
 export function ImperativeTrackDone({
   children,
-  forceRefreshRef,
   doneTrackerName = "Root",
   onDone,
   onError,
   onPending,
 }: TrackComponentDoneProps<{
   children: (doneTracker: NodeDoneTracker) => any;
-  forceRefreshRef?: MutableRefObject<(() => void) | null>;
   doneTrackerName?: string;
 }>) {
-  const [tick, rerender] = useReducer((i: number) => i + 1, 0);
-  if (forceRefreshRef) {
-    forceRefreshRef.current = () => rerender();
-  }
-
-  const doneTracker = useRootDoneTracker(doneTrackerName, false, [tick]);
+  const doneTracker = useRootDoneTracker(doneTrackerName, false);
 
   useDoneTrackerSubscription(doneTracker, {
     done: onDone,

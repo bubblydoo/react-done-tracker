@@ -1,10 +1,11 @@
 import { Decorator } from "@storybook/react";
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ImperativeTrackDone } from "../components/ImperativeTrackDone";
-import { TrackDone as ContextualTrackDone } from "../components/TrackDone";
+import React, { useCallback, useEffect, useReducer, useState } from "react";
 import { DoneTracker } from "../done-tracker-interface";
+import { DoneTrackerProvider } from "../done-tracker-provider";
 import { NodeDoneTracker } from "../node-done-tracker";
 import { TrackComponentDoneProps } from "../track-component-done";
+import { useDoneTrackerSubscription } from "../use-done-tracker-subscription";
+import { useRootDoneTracker } from "../use-root-done-tracker";
 
 type StoryWrapperProps = TrackComponentDoneProps<{
   children: any;
@@ -16,17 +17,69 @@ type StoryWrapperProps = TrackComponentDoneProps<{
   imperative?: boolean;
 }>;
 
+function StoryWrapperInner({
+  tick,
+  imperative,
+  onDone,
+  onError,
+  onPending,
+  setStatus,
+  children,
+}: {
+  tick: number;
+  imperative?: boolean;
+  onDone?: () => void;
+  onError?: (err: any, errSrc: DoneTracker) => void;
+  onPending?: () => void;
+  setStatus: (status: string) => void;
+  children: any;
+}) {
+  const doneTracker = useRootDoneTracker("StoryWrapperRoot", false, [tick]);
+
+  useDoneTrackerSubscription(doneTracker, {
+    done: useCallback(() => {
+      console.log("Story wrapper status", "done");
+      onDone?.();
+      setStatus("done");
+    }, [onDone, setStatus]),
+    error: useCallback(
+      (err: any, errSrc: DoneTracker) => {
+        console.log("Story wrapper status", "error");
+        onError?.(err, errSrc);
+        setStatus("error");
+      },
+      [onError, setStatus]
+    ),
+    pending: useCallback(() => {
+      console.log("Story wrapper status", "pending");
+      onPending?.();
+      setStatus("pending");
+    }, [onPending, setStatus]),
+  });
+
+  if (imperative) {
+    return children(doneTracker);
+  }
+
+  return (
+    <DoneTrackerProvider doneTracker={doneTracker}>
+      {children}
+    </DoneTrackerProvider>
+  );
+}
+
 export default function StoryWrapper(props: StoryWrapperProps) {
   const [status, setStatus] = useState("pending");
+  const [tick, forceRefresh] = useReducer((i: number) => i + 1, 0);
 
   const {
     onDone,
-    onAbort,
     onError,
     onPending,
     disableStrictMode,
     recreateDoneTrackerOnPropsChange,
     hideForceRefresh,
+    imperative,
     children,
     storyArgs,
     storyViewMode,
@@ -50,16 +103,10 @@ export default function StoryWrapper(props: StoryWrapperProps) {
     };
   }, [backgroundColor, storyViewMode]);
 
-  const forceRefreshRef = useRef<(() => void) | null>(null);
-
-  const TrackDone = props.imperative
-    ? ImperativeTrackDone
-    : ContextualTrackDone;
-
   // reset done tracker when component args change
   useEffect(() => {
     if (!recreateDoneTrackerOnPropsChange) return;
-    forceRefreshRef.current?.();
+    forceRefresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, Object.entries(storyArgs).flat());
 
@@ -80,7 +127,7 @@ export default function StoryWrapper(props: StoryWrapperProps) {
               Root state: <span data-testid="root-state">{status}</span>
             </span>
             <button
-              onClick={() => forceRefreshRef.current?.()}
+              onClick={() => forceRefresh()}
               data-testid="new-root-done-tracker"
             >
               🔄 New done tracker
@@ -88,35 +135,16 @@ export default function StoryWrapper(props: StoryWrapperProps) {
           </div>
         </div>
       )}
-      <TrackDone
-        doneTrackerName="StoryWrapperRoot"
-        forceRefreshRef={forceRefreshRef}
-        onDone={useCallback(() => {
-          console.log("Story wrapper status", "done");
-          onDone?.();
-          setStatus("done");
-        }, [onDone])}
-        onAbort={useCallback(() => {
-          console.log("Story wrapper status", "aborted");
-          onAbort?.();
-          setStatus("aborted");
-        }, [onAbort])}
-        onError={useCallback(
-          (err: any, errSrc: DoneTracker) => {
-            console.log("Story wrapper status", "error");
-            onError?.(err, errSrc);
-            setStatus("error");
-          },
-          [onError]
-        )}
-        onPending={useCallback(() => {
-          console.log("Story wrapper status", "pending");
-          onPending?.();
-          setStatus("pending");
-        }, [onPending])}
+      <StoryWrapperInner
+        tick={tick}
+        imperative={imperative}
+        onDone={onDone}
+        onError={onError}
+        onPending={onPending}
+        setStatus={setStatus}
       >
         {children}
-      </TrackDone>
+      </StoryWrapperInner>
     </div>
   );
 
