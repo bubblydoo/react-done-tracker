@@ -1,6 +1,6 @@
 import { BaseDoneTracker } from "./base-done-tracker";
 import { DEBUG } from "./debug";
-import { DoneTracker } from "./done-tracker-interface";
+import { DoneTracker, DoneTrackerListener } from "./done-tracker-interface";
 import { getUniqueId } from "./get-unique-id";
 import { log, warn, debug, LOG_PREFIX } from "./log";
 
@@ -10,6 +10,7 @@ import { log, warn, debug, LOG_PREFIX } from "./log";
  */
 export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
   private readonly children = new Set<DoneTracker>();
+  private readonly childCleanups = new Map<DoneTracker, () => void>();
   private readonly _id = getUniqueId();
   private _name: string | undefined;
   /** All children done (except when ensured children and children.size === 0) */
@@ -83,6 +84,15 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
   }
 
   add = (child: DoneTracker) => {
+    if (this.children.has(child)) {
+      debug(
+        "Child already added to",
+        this.id,
+        "ignoring duplicate add",
+        child.id
+      );
+      return;
+    }
     if (this.done) {
       log(
         "Parent already done while adding child",
@@ -95,28 +105,47 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     }
     this.children.add(child);
     log("🍴 Added", this.id, "->", child.id);
-    child.addEventListener("done", () => {
+
+    const onDone: DoneTrackerListener<"done"> = () => {
       if (this.isFinalState) return;
       debug("Received done", this.id, "from", child.id);
       this.checkAndDispatchState();
-    });
-    child.addEventListener("abort", () => {
+    };
+    const onAbort: DoneTrackerListener<"abort"> = () => {
       debug("Child of", this.id, "aborted, deleting", child.id);
       this.children.delete(child);
+      const cleanup = this.childCleanups.get(child);
+      if (cleanup) {
+        this.childCleanups.delete(child);
+        cleanup();
+      }
       if (this.isFinalState) return;
       this.checkAndDispatchState();
-    });
-    child.addEventListener("error", ([err, source]) => {
+    };
+    const onError: DoneTrackerListener<"error"> = ([err, source]) => {
       log("❌ Received error", this.id, err, "from", source.id);
       if (this.isFinalState) return;
       this.checkAndDispatchState();
-    });
-    child.addEventListener("reset", () => {
+    };
+    const onReset: DoneTrackerListener<"reset"> = () => {
       debug("Child of", this.id, "resetted");
       const canReset = this.done || this.error;
       if (!canReset) return;
       this.reset();
+    };
+
+    child.addEventListener("done", onDone);
+    child.addEventListener("abort", onAbort);
+    child.addEventListener("error", onError);
+    child.addEventListener("reset", onReset);
+
+    this.childCleanups.set(child, () => {
+      child.removeEventListener("done", onDone);
+      child.removeEventListener("abort", onAbort);
+      child.removeEventListener("error", onError);
+      child.removeEventListener("reset", onReset);
     });
+
     if (child.done) {
       debug("Child was already done when added", child.id);
       this.checkAndDispatchState();
