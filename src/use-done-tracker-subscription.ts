@@ -1,7 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { DoneTracker } from "./done-tracker-interface";
 import { queueMicrotaskOrAsap } from "./queue-microtask-or-asap";
-import { useEffectEvent } from "./use-effect-event";
 
 export const useDoneTrackerSubscription = (
   doneTracker: DoneTracker,
