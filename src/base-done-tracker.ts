@@ -7,20 +7,20 @@ import {
 export class BaseDoneTracker
   implements Pick<DoneTracker, "addEventListener" | "removeEventListener">
 {
-  doneListeners: DoneTrackerListener<"done">[] = [];
-  abortListeners: DoneTrackerListener<"abort">[] = [];
-  errorListeners: DoneTrackerListener<"error">[] = [];
-  resetListeners: DoneTrackerListener<"reset">[] = [];
+  doneListeners = new Set<DoneTrackerListener<"done">>();
+  abortListeners = new Set<DoneTrackerListener<"abort">>();
+  errorListeners = new Set<DoneTrackerListener<"error">>();
+  resetListeners = new Set<DoneTrackerListener<"reset">>();
 
   addEventListener: DoneTracker["addEventListener"] = (event, listener) => {
     if (event === "done") {
-      this.doneListeners.push(listener as any);
+      this.doneListeners.add(listener as DoneTrackerListener<"done">);
     } else if (event === "abort") {
-      this.abortListeners.push(listener as any);
+      this.abortListeners.add(listener as DoneTrackerListener<"abort">);
     } else if (event === "error") {
-      this.errorListeners.push(listener as any);
+      this.errorListeners.add(listener as DoneTrackerListener<"error">);
     } else if (event === "reset") {
-      this.resetListeners.push(listener as any);
+      this.resetListeners.add(listener as DoneTrackerListener<"reset">);
     }
   };
 
@@ -29,22 +29,13 @@ export class BaseDoneTracker
     listener
   ) => {
     if (event === "done") {
-      this.doneListeners.splice(this.doneListeners.indexOf(listener as any), 1);
+      this.doneListeners.delete(listener as DoneTrackerListener<"done">);
     } else if (event === "abort") {
-      this.abortListeners.splice(
-        this.abortListeners.indexOf(listener as any),
-        1
-      );
+      this.abortListeners.delete(listener as DoneTrackerListener<"abort">);
     } else if (event === "error") {
-      this.errorListeners.splice(
-        this.errorListeners.indexOf(listener as any),
-        1
-      );
+      this.errorListeners.delete(listener as DoneTrackerListener<"error">);
     } else if (event === "reset") {
-      this.resetListeners.splice(
-        this.resetListeners.indexOf(listener as any),
-        1
-      );
+      this.resetListeners.delete(listener as DoneTrackerListener<"reset">);
     }
   };
 
@@ -53,13 +44,21 @@ export class BaseDoneTracker
     ...arg: DoneTrackerEventMap[K]
   ) {
     if (event === "done") {
-      this.doneListeners.forEach((fn) => fn(arg as any));
+      for (const fn of Array.from(this.doneListeners)) {
+        fn(arg as DoneTrackerEventMap["done"]);
+      }
     } else if (event === "abort") {
-      this.abortListeners.forEach((fn) => fn(arg as any));
+      for (const fn of Array.from(this.abortListeners)) {
+        fn(arg as DoneTrackerEventMap["abort"]);
+      }
     } else if (event === "error") {
-      this.errorListeners.forEach((fn) => fn(arg as any));
+      for (const fn of Array.from(this.errorListeners)) {
+        fn(arg as DoneTrackerEventMap["error"]);
+      }
     } else if (event === "reset") {
-      this.resetListeners.forEach((fn) => fn(arg as any));
+      for (const fn of Array.from(this.resetListeners)) {
+        fn(arg as DoneTrackerEventMap["reset"]);
+      }
     }
   }
 }
