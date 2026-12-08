@@ -9,7 +9,11 @@ import {
   LeafDoneTracker,
   NodeDoneTracker,
   useNodeDoneTracker,
+  useRootDoneTracker,
+  doneTrackSlowHookWithDelay,
+  doneTrackSlowHookWithEffectsDelay,
 } from "../src";
+import { TreeFixedWithEffectsDelay } from "../src/stories/SlowStories";
 
 suite("React Tests", () => {
   describe.each([true, false])("strict mode %s", (reactStrictMode) => {
@@ -609,6 +613,460 @@ suite("React Tests", () => {
       expect(secondNode.skip).toBe(false);
       expect(secondNode.done).toBe(true);
       expect(parent.done).toBe(true);
+    });
+
+    describe("doneTrackSlowHookWithDelay", () => {
+      test("respects custom options.name and proper fallbacks for named and anonymous hooks", () => {
+        function useNamedSlow(value: number) {
+          return value;
+        }
+
+        const useWithCustomNameOnNamed = doneTrackSlowHookWithDelay(
+          useNamedSlow,
+          {
+            name: "CustomDelayName",
+            delay: 50,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+        const useWithCustomNameOnAnon = doneTrackSlowHookWithDelay(
+          (value: number) => value,
+          {
+            name: "CustomAnonDelayName",
+            delay: 50,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+        const useWithNamedFallback = doneTrackSlowHookWithDelay(useNamedSlow, {
+          delay: 50,
+          argsEqual: (a, b) => a[0] === b[0],
+        });
+        const useWithAnonFallback = doneTrackSlowHookWithDelay(
+          (value: number) => value,
+          {
+            delay: 50,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+
+        const renderAndGetTrackerName = (useWrapped: (v: number) => number) => {
+          const doneTracker = new NodeDoneTracker();
+          const addSpy = vi.spyOn(doneTracker, "add");
+
+          function TestComp() {
+            useWrapped(1);
+            return <div />;
+          }
+
+          render(
+            <DoneTrackerProvider doneTracker={doneTracker}>
+              <TestComp />
+            </DoneTrackerProvider>
+          );
+
+          expect(addSpy).toHaveBeenCalled();
+          return addSpy.mock.calls[0]![0].name;
+        };
+
+        expect(renderAndGetTrackerName(useWithCustomNameOnNamed)).toBe(
+          "CustomDelayName"
+        );
+        expect(renderAndGetTrackerName(useWithCustomNameOnAnon)).toBe(
+          "CustomAnonDelayName"
+        );
+        expect(renderAndGetTrackerName(useWithNamedFallback)).toBe(
+          "doneTrackSlowHookWithDelay(useNamedSlow)"
+        );
+        expect(renderAndGetTrackerName(useWithAnonFallback)).toBe(
+          "doneTrackSlowHookWithDelay"
+        );
+      });
+    });
+
+    describe("doneTrackSlowHookWithEffectsDelay", () => {
+      test("respects custom options.name and proper fallbacks for named and anonymous hooks", () => {
+        function useNamedSlow(value: number) {
+          return value;
+        }
+
+        const useWithCustomNameOnNamed = doneTrackSlowHookWithEffectsDelay(
+          useNamedSlow,
+          {
+            name: "CustomEffectsName",
+            waitEffects: 1,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+        const useWithCustomNameOnAnon = doneTrackSlowHookWithEffectsDelay(
+          (value: number) => value,
+          {
+            name: "CustomAnonEffectsName",
+            waitEffects: 1,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+        const useWithNamedFallback = doneTrackSlowHookWithEffectsDelay(
+          useNamedSlow,
+          {
+            waitEffects: 1,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+        const useWithAnonFallback = doneTrackSlowHookWithEffectsDelay(
+          (value: number) => value,
+          {
+            waitEffects: 1,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+
+        const renderAndGetTrackerName = (useWrapped: (v: number) => number) => {
+          const doneTracker = new NodeDoneTracker();
+          const addSpy = vi.spyOn(doneTracker, "add");
+
+          function TestComp() {
+            useWrapped(1);
+            return <div />;
+          }
+
+          render(
+            <DoneTrackerProvider doneTracker={doneTracker}>
+              <TestComp />
+            </DoneTrackerProvider>
+          );
+
+          expect(addSpy).toHaveBeenCalled();
+          return addSpy.mock.calls[0]![0].name;
+        };
+
+        expect(renderAndGetTrackerName(useWithCustomNameOnNamed)).toBe(
+          "CustomEffectsName"
+        );
+        expect(renderAndGetTrackerName(useWithCustomNameOnAnon)).toBe(
+          "CustomAnonEffectsName"
+        );
+        expect(renderAndGetTrackerName(useWithNamedFallback)).toBe(
+          "doneTrackSlowHookWithEffectsDelay(useNamedSlow)"
+        );
+        expect(renderAndGetTrackerName(useWithAnonFallback)).toBe(
+          "doneTrackSlowHookWithEffectsDelay"
+        );
+      });
+
+      test.each([0, 1, 2, 3])(
+        "resolves to done: true for waitEffects=%i and resets when args change",
+        async (waitEffects) => {
+          const useWrapped = doneTrackSlowHookWithEffectsDelay(
+            (value: number) => value,
+            {
+              waitEffects,
+              argsEqual: (a, b) => a[0] === b[0],
+            }
+          );
+
+          let rootTracker!: NodeDoneTracker;
+          const onDone = vi.fn();
+          const onReset = vi.fn();
+
+          function Wrapper({
+            value,
+            unrelated,
+          }: {
+            value: number;
+            unrelated: number;
+          }) {
+            const doneTracker = useRootDoneTracker("Root");
+            if (rootTracker !== doneTracker) {
+              rootTracker = doneTracker;
+              doneTracker.addEventListener("done", onDone);
+              doneTracker.addEventListener("reset", onReset);
+            }
+            return (
+              <DoneTrackerProvider doneTracker={doneTracker}>
+                <TestComp value={value} unrelated={unrelated} />
+              </DoneTrackerProvider>
+            );
+          }
+
+          function TestComp({
+            value,
+            unrelated,
+          }: {
+            value: number;
+            unrelated: number;
+          }) {
+            const v = useWrapped(value);
+            return (
+              <div>
+                {v}-{unrelated}
+              </div>
+            );
+          }
+
+          const { rerender } = await act(async () =>
+            render(<Wrapper value={1} unrelated={0} />)
+          );
+
+          expect(rootTracker.done).toBe(true);
+          expect(onDone).toHaveBeenCalledTimes(1);
+          expect(onReset).toHaveBeenCalledTimes(0);
+
+          // Rerender with equal args should not reset
+          await act(async () => {
+            rerender(<Wrapper value={1} unrelated={1} />);
+          });
+
+          expect(rootTracker.done).toBe(true);
+          expect(onReset).toHaveBeenCalledTimes(0);
+          expect(onDone).toHaveBeenCalledTimes(1);
+
+          // Rerender with changed args should reset (when waitEffects > 0) and resolve again
+          await act(async () => {
+            rerender(<Wrapper value={2} unrelated={1} />);
+          });
+
+          expect(rootTracker.done).toBe(true);
+          if (waitEffects > 0) {
+            expect(onReset).toHaveBeenCalledTimes(1);
+            expect(onDone).toHaveBeenCalledTimes(2);
+          } else {
+            expect(onReset).toHaveBeenCalledTimes(0);
+            expect(onDone).toHaveBeenCalledTimes(1);
+          }
+        }
+      );
+
+      test("does not prematurely report done before 1 effect cycle has elapsed", async () => {
+        let finishLoading: (() => void) | null = null;
+        let rootTracker!: NodeDoneTracker;
+        const onDone = vi.fn();
+
+        function useOneEffectSlow(input: number) {
+          const [loading, setLoading] = useState(false);
+
+          useEffect(() => {
+            setLoading(true);
+            finishLoading = () => setLoading(false);
+          }, [input]);
+
+          return loading;
+        }
+
+        const useWrappedSlow = doneTrackSlowHookWithEffectsDelay(
+          useOneEffectSlow,
+          {
+            waitEffects: 1,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+
+        function LoadingConsumer({ loading }: { loading: boolean }) {
+          useDoneTracker({ name: "LoadingConsumer", done: !loading });
+          return <div>{loading ? "loading" : "idle"}</div>;
+        }
+
+        function Parent({ input }: { input: number }) {
+          const loading = useWrappedSlow(input);
+          return <LoadingConsumer loading={loading} />;
+        }
+
+        function Wrapper({ input }: { input: number }) {
+          const doneTracker = useRootDoneTracker("Root");
+          if (rootTracker !== doneTracker) {
+            rootTracker = doneTracker;
+            doneTracker.addEventListener("done", onDone);
+          }
+          return (
+            <DoneTrackerProvider doneTracker={doneTracker}>
+              <Parent input={input} />
+            </DoneTrackerProvider>
+          );
+        }
+
+        const { rerender } = await act(async () =>
+          render(<Wrapper input={1} />)
+        );
+
+        // Must still be pending because useOneEffectSlow flipped loading=true on effect 1
+        expect(rootTracker.done).toBe(false);
+        expect(onDone).toHaveBeenCalledTimes(0);
+
+        await act(async () => {
+          finishLoading!();
+        });
+
+        expect(rootTracker.done).toBe(true);
+        expect(onDone).toHaveBeenCalledTimes(1);
+
+        // Change args: loading is initially false during render before effect 1 runs
+        await act(async () => {
+          rerender(<Wrapper input={2} />);
+        });
+
+        // Must have reset to pending and not prematurely fired done during the 1-effect gap
+        expect(rootTracker.done).toBe(false);
+        expect(onDone).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+          finishLoading!();
+        });
+
+        expect(rootTracker.done).toBe(true);
+        expect(onDone).toHaveBeenCalledTimes(2);
+      });
+
+      test("does not prematurely report done before 2 effect cycles have elapsed", async () => {
+        let finishLoading: (() => void) | null = null;
+        let rootTracker!: NodeDoneTracker;
+        const onDone = vi.fn();
+
+        function useTwoEffectsSlow(input: number) {
+          const [stage, setStage] = useState(0);
+          const [loading, setLoading] = useState(false);
+
+          useEffect(() => {
+            setStage(1);
+          }, [input]);
+
+          useEffect(() => {
+            if (stage === 1) {
+              setLoading(true);
+              setStage(2);
+              finishLoading = () => setLoading(false);
+            }
+          }, [stage]);
+
+          return loading;
+        }
+
+        const useWrappedSlow = doneTrackSlowHookWithEffectsDelay(
+          useTwoEffectsSlow,
+          {
+            waitEffects: 2,
+            argsEqual: (a, b) => a[0] === b[0],
+          }
+        );
+
+        function LoadingConsumer({ loading }: { loading: boolean }) {
+          useDoneTracker({ name: "LoadingConsumer", done: !loading });
+          return <div>{loading ? "loading" : "idle"}</div>;
+        }
+
+        function Parent({ input }: { input: number }) {
+          const loading = useWrappedSlow(input);
+          return <LoadingConsumer loading={loading} />;
+        }
+
+        function Wrapper({ input }: { input: number }) {
+          const doneTracker = useRootDoneTracker("Root");
+          if (rootTracker !== doneTracker) {
+            rootTracker = doneTracker;
+            doneTracker.addEventListener("done", onDone);
+          }
+          return (
+            <DoneTrackerProvider doneTracker={doneTracker}>
+              <Parent input={input} />
+            </DoneTrackerProvider>
+          );
+        }
+
+        const { rerender } = await act(async () =>
+          render(<Wrapper input={1} />)
+        );
+
+        // Must NOT have fired done on mount (including in StrictMode) or after effect 1
+        expect(rootTracker.done).toBe(false);
+        expect(onDone).toHaveBeenCalledTimes(0);
+
+        await act(async () => {
+          finishLoading!();
+        });
+
+        expect(rootTracker.done).toBe(true);
+        expect(onDone).toHaveBeenCalledTimes(1);
+
+        // Change args: loading stays false across render 1 and render 2 (after effect 1),
+        // only becoming true after effect 2
+        await act(async () => {
+          rerender(<Wrapper input={2} />);
+        });
+
+        expect(rootTracker.done).toBe(false);
+        expect(onDone).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+          finishLoading!();
+        });
+
+        expect(rootTracker.done).toBe(true);
+        expect(onDone).toHaveBeenCalledTimes(2);
+      });
+
+      test("works seamlessly with TreeFixedWithEffectsDelay when passed increments", async () => {
+        vi.useFakeTimers();
+        try {
+          let rootTracker!: NodeDoneTracker;
+          const onDone = vi.fn();
+
+          function Wrapper() {
+            const doneTracker = useRootDoneTracker("Root");
+            if (rootTracker !== doneTracker) {
+              rootTracker = doneTracker;
+              doneTracker.addEventListener("done", onDone);
+            }
+            return (
+              <DoneTrackerProvider doneTracker={doneTracker}>
+                <TreeFixedWithEffectsDelay />
+              </DoneTrackerProvider>
+            );
+          }
+
+          const { getByRole } = await act(async () => render(<Wrapper />));
+
+          expect(rootTracker.done).toBe(false);
+          expect(onDone).toHaveBeenCalledTimes(0);
+
+          // Advance through first 500ms useSlow timer (slowPassed resolves -> starts verySlow)
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(500);
+          });
+
+          expect(rootTracker.done).toBe(false);
+          expect(onDone).toHaveBeenCalledTimes(0);
+
+          // Advance through second 500ms useSlow timer (verySlow resolves)
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(500);
+          });
+
+          expect(rootTracker.done).toBe(true);
+          expect(onDone).toHaveBeenCalledTimes(1);
+          onDone.mockClear();
+
+          await act(async () => {
+            getByRole("button", { name: /increment/i }).click();
+          });
+
+          expect(rootTracker.done).toBe(false);
+          expect(onDone).toHaveBeenCalledTimes(0);
+
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(500);
+          });
+
+          expect(rootTracker.done).toBe(false);
+          expect(onDone).toHaveBeenCalledTimes(0);
+
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(500);
+          });
+
+          expect(rootTracker.done).toBe(true);
+          expect(onDone).toHaveBeenCalledTimes(1);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
     });
   });
 });

@@ -1,4 +1,4 @@
-import { useRef, useMemo, useState, useEffect, useCallback, useReducer } from "react";
+import { useRef, useState, useEffect } from "react";
 import { useDoneTracker } from "./use-done-tracker";
 
 export function doneTrackSlowHookWithDelay<
@@ -36,9 +36,10 @@ export function doneTrackSlowHookWithDelay<
 
     useDoneTracker({
       name:
-        options.name || useHook.name
+        options.name ||
+        (useHook.name
           ? `doneTrackSlowHookWithDelay(${useHook.name})`
-          : "doneTrackSlowHookWithDelay",
+          : "doneTrackSlowHookWithDelay"),
       done: input === output,
     });
 
@@ -60,53 +61,39 @@ export function doneTrackSlowHookWithEffectsDelay<
   return ((...args: Args) => {
     const result = useHook(...args);
 
+    const generationRef = useRef(0);
     const equalizedArgsRef = useRef<Args>(args);
 
-    const effectsCounter = useNEffectsLater(options.waitEffects);
-
     if (!options.argsEqual?.(equalizedArgsRef.current, args)) {
+      generationRef.current++;
       equalizedArgsRef.current = args;
-      effectsCounter.reset();
     }
+
+    const done = useNEffectsLater(generationRef.current, options.waitEffects);
 
     useDoneTracker({
       name:
-        options.name || useHook.name
+        options.name ||
+        (useHook.name
           ? `doneTrackSlowHookWithEffectsDelay(${useHook.name})`
-          : "doneTrackSlowHookWithEffectsDelay",
-      done: effectsCounter.done,
+          : "doneTrackSlowHookWithEffectsDelay"),
+      done,
     });
 
     return result;
   }) as Hook;
 }
 
-const useNEffectsLater = (n: number) => {
-  const outputRef = useRef<number>(0);
-  const [, rerender] = useReducer(i => i + 1, 0);
+const useNEffectsLater = (generation: number, n: number) => {
+  const [state, setState] = useState({ generation, count: 0 });
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { outputRef.current++ }, [{}]);
+  const currentCount = state.generation === generation ? state.count : 0;
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => outputRef.current === n ? rerender() : undefined, [outputRef.current, n])
+  useEffect(() => {
+    if (currentCount < n) {
+      setState({ generation, count: currentCount + 1 });
+    }
+  }, [generation, currentCount, n]);
 
-  return {
-    get done() {
-      return outputRef.current >= n
-    },
-    reset: useCallback(() => outputRef.current = 0, [])
-  };
+  return currentCount >= n;
 };
-
-// const useNEffectsLater = (input: number, n: number) => {
-//   let tmp: number | null = input;
-
-//   for (let i = 0; i < n; i++) {
-//     // eslint-disable-next-line react-hooks/rules-of-hooks
-//     tmp = useOneEffectLater(tmp!);
-//     console.log(i, n, input, tmp);
-//   }
-
-//   return tmp;
-// };
