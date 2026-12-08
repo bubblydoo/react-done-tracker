@@ -461,4 +461,62 @@ suite("Core Tests", () => {
     expect(child.errorListeners).toEqual(new Set([otherError]));
     expect(child.resetListeners).toEqual(new Set([otherReset]));
   });
+
+  test("remove detaches done child and listeners without aborting or mutating state", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const doneChild = new LeafDoneTracker("DoneChild");
+
+    parent.add(doneChild);
+    doneChild.signalDone();
+
+    expect(parent.done).toBe(true);
+    expect(doneChild.done).toBe(true);
+    expect((parent as any).children.size).toBe(1);
+
+    let externalResetCount = 0;
+    doneChild.addEventListener("reset", () => {
+      externalResetCount++;
+    });
+
+    parent.remove(doneChild);
+
+    expect((parent as any).children.size).toBe(0);
+    expect(doneChild.done).toBe(true);
+    expect(doneChild.aborted).toBe(false);
+    expect(parent.done).toBe(true);
+    expect(doneChild.doneListeners).toHaveLength(0);
+    expect(doneChild.abortListeners).toHaveLength(0);
+    expect(doneChild.errorListeners).toHaveLength(0);
+    expect(doneChild.resetListeners).toHaveLength(1);
+
+    // Calling remove twice should be a no-op and must not detach unrelated listeners
+    parent.remove(doneChild);
+    expect(doneChild.resetListeners).toHaveLength(1);
+
+    // Resetting the removed child must not affect the parent
+    doneChild.reset();
+    expect(externalResetCount).toBe(1);
+    expect(parent.done).toBe(true);
+  });
+
+  test("remove updates pending parent state appropriately", () => {
+    const parent = new NodeDoneTracker("Parent");
+    const doneChild = new LeafDoneTracker("DoneChild");
+    const pendingChild = new LeafDoneTracker("PendingChild");
+
+    parent.add(doneChild);
+    parent.add(pendingChild);
+    doneChild.signalDone();
+
+    expect(parent.done).toBe(false);
+
+    parent.remove(doneChild);
+    expect((parent as any).children.size).toBe(1);
+    expect(doneChild.done).toBe(true);
+    expect(doneChild.aborted).toBe(false);
+    expect(parent.done).toBe(false);
+
+    pendingChild.signalDone();
+    expect(parent.done).toBe(true);
+  });
 });

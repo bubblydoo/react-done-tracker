@@ -305,6 +305,126 @@ suite("React Tests", () => {
       expect(resetCount).toBe(0);
     });
 
+    test("unmounting done leaf and node components does not leak children", async () => {
+      const trackedLeaves: ReturnType<typeof useDoneTracker>[] = [];
+      const trackedNodes: NodeDoneTracker[] = [];
+
+      function DoneLeaf({ name }: { name: string }) {
+        const tracker = useDoneTracker({ name, done: true });
+        useEffect(() => {
+          if (!trackedLeaves.includes(tracker)) {
+            trackedLeaves.push(tracker);
+          }
+        }, [tracker]);
+        return <div>{name}</div>;
+      }
+
+      function DoneNode({ name }: { name: string }) {
+        const node = useNodeDoneTracker({ name });
+        useEffect(() => {
+          if (!trackedNodes.includes(node)) {
+            trackedNodes.push(node);
+          }
+        }, [node]);
+        return (
+          <DoneTrackerProvider doneTracker={node}>
+            <DoneLeaf name={`${name}-leaf`} />
+          </DoneTrackerProvider>
+        );
+      }
+
+      function PendingLeaf({ done }: { done: boolean }) {
+        useDoneTracker({ name: "PendingLeaf", done });
+        return <div>pending: {done ? "yes" : "no"}</div>;
+      }
+
+      const root = new NodeDoneTracker("Root");
+
+      const { rerender } = render(
+        <DoneTrackerProvider doneTracker={root}>
+          <DoneLeaf name="leaf-1" />
+          <DoneLeaf name="leaf-2" />
+          <DoneNode name="node-1" />
+          <DoneNode name="node-2" />
+        </DoneTrackerProvider>
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(root.done).toBe(true);
+      expect((root as any).children.size).toBe(4);
+
+      // Unmount all done leaves and nodes
+      await act(async () => {
+        rerender(
+          <DoneTrackerProvider doneTracker={root}>
+            <div>empty</div>
+          </DoneTrackerProvider>
+        );
+        await Promise.resolve();
+      });
+
+      expect((root as any).children.size).toBe(0);
+      expect(root.done).toBe(true);
+
+      for (const leaf of trackedLeaves) {
+        expect(leaf.done).toBe(true);
+        expect(leaf.aborted).toBe(false);
+        expect(leaf.doneListeners).toHaveLength(0);
+        expect(leaf.abortListeners).toHaveLength(0);
+        expect(leaf.errorListeners).toHaveLength(0);
+        expect(leaf.resetListeners).toHaveLength(0);
+      }
+
+      for (const node of trackedNodes) {
+        expect((node as any).children.size).toBe(0);
+        expect(node.done).toBe(true);
+        expect(node.aborted).toBe(false);
+        expect(node.doneListeners).toHaveLength(0);
+        expect(node.abortListeners).toHaveLength(0);
+        expect(node.errorListeners).toHaveLength(0);
+        expect(node.resetListeners).toHaveLength(0);
+      }
+
+      // Mount a new pending child: root should reset to pending and then become done cleanly
+      await act(async () => {
+        rerender(
+          <DoneTrackerProvider doneTracker={root}>
+            <PendingLeaf done={false} />
+          </DoneTrackerProvider>
+        );
+        await Promise.resolve();
+      });
+
+      expect(root.done).toBe(false);
+      expect((root as any).children.size).toBe(1);
+
+      await act(async () => {
+        rerender(
+          <DoneTrackerProvider doneTracker={root}>
+            <PendingLeaf done={true} />
+          </DoneTrackerProvider>
+        );
+        await Promise.resolve();
+      });
+
+      expect(root.done).toBe(true);
+
+      await act(async () => {
+        rerender(
+          <DoneTrackerProvider doneTracker={root}>
+            <div>empty again</div>
+          </DoneTrackerProvider>
+        );
+        await Promise.resolve();
+      });
+
+      expect((root as any).children.size).toBe(0);
+      expect(root.done).toBe(true);
+    });
+
     test("meta test that effects are called twice in strict mode", async () => {
       let effectCount = 0;
 

@@ -156,6 +156,19 @@ export class NodeDoneTracker extends BaseDoneTracker implements DoneTracker {
     }
   };
 
+  remove = (child: DoneTracker) => {
+    const cleanup = this.childCleanups.get(child);
+    if (cleanup) {
+      cleanup();
+      this.childCleanups.delete(child);
+    }
+    const removed = this.children.delete(child);
+    if (!removed) return;
+    debug("Removed", child.id, "from", this.id);
+    if (this.isFinalState) return;
+    this.checkAndDispatchState();
+  };
+
   abort = () => {
     if (this.aborted) {
       debug("Already aborted, not aborting", this.id);
