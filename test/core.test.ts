@@ -783,4 +783,72 @@ suite("Core Tests", () => {
       expect(grandparent.done).toBe(true);
     });
   });
+
+  suite("removing errored children", () => {
+    test("removing errored child recovers parent to done when remaining sibling is done", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const doneChild = new LeafDoneTracker("DoneChild");
+      const erroredChild = new LeafDoneTracker("ErroredChild");
+
+      parent.add(doneChild);
+      parent.add(erroredChild);
+
+      doneChild.signalDone();
+      erroredChild.signalError(new Error("boom"));
+
+      expect(parent.errored).toBe(true);
+      expect(parent.done).toBe(false);
+
+      parent.remove(erroredChild);
+
+      expect(parent.errored).toBe(false);
+      expect(parent.error).toBeNull();
+      expect(parent.errorSource).toBeUndefined();
+      expect(parent.done).toBe(true);
+      expect(erroredChild.aborted).toBe(false);
+    });
+
+    test("removing errored child recovers parent to pending when pending sibling remains", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const pendingChild = new LeafDoneTracker("PendingChild");
+      const erroredChild = new LeafDoneTracker("ErroredChild");
+
+      parent.add(pendingChild);
+      parent.add(erroredChild);
+
+      erroredChild.signalError(new Error("boom"));
+      expect(parent.errored).toBe(true);
+
+      parent.remove(erroredChild);
+
+      expect(parent.errored).toBe(false);
+      expect(parent.done).toBe(false);
+
+      pendingChild.signalDone();
+      expect(parent.done).toBe(true);
+    });
+
+    test("removing errored child picks up remaining errored sibling error", () => {
+      const parent = new NodeDoneTracker("Parent");
+      const errored1 = new LeafDoneTracker("Errored1");
+      const errored2 = new LeafDoneTracker("Errored2");
+
+      parent.add(errored1);
+      parent.add(errored2);
+
+      const err1 = new Error("first");
+      const err2 = new Error("second");
+      errored1.signalError(err1);
+      errored2.signalError(err2);
+
+      expect(parent.error).toBe(err1);
+      expect(parent.errorSource).toBe(errored1);
+
+      parent.remove(errored1);
+
+      expect(parent.errored).toBe(true);
+      expect(parent.error).toBe(err2);
+      expect(parent.errorSource).toBe(errored2);
+    });
+  });
 });
