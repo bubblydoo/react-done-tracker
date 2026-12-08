@@ -1,5 +1,5 @@
 import React, { useEffect, useState, use, act } from "react";
-import { expect, test, describe, suite } from "vitest";
+import { expect, test, describe, suite, vi } from "vitest";
 import { render as origRender } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import {
@@ -477,6 +477,138 @@ suite("React Tests", () => {
       expect(childTracker!.abortListeners).toHaveLength(0);
       expect(childTracker!.errorListeners).toHaveLength(0);
       expect(childTracker!.resetListeners).toHaveLength(0);
+    });
+
+    test("cancels unsetting skip when skip flips to true before microtask runs", async () => {
+      let node!: NodeDoneTracker;
+
+      function SkippableNode({ skip }: { skip: boolean }) {
+        node = useNodeDoneTracker({ name: "Skippable", skip });
+        return <div>{skip ? "skipped" : "active"}</div>;
+      }
+
+      const parent = new NodeDoneTracker("Parent");
+      const onParentDone = vi.fn();
+      parent.addEventListener("done", onParentDone);
+
+      const { rerender } = render(
+        <DoneTrackerProvider doneTracker={parent}>
+          <SkippableNode skip={false} />
+        </DoneTrackerProvider>
+      );
+
+      const onNodeDone = vi.fn();
+      node.addEventListener("done", onNodeDone);
+
+      // Microtask from initial render has not run yet
+      expect(node.skip).toBe(true);
+      expect(node.done).toBe(false);
+
+      // Synchronously flip skip to true before the queued microtask executes
+      rerender(
+        <DoneTrackerProvider doneTracker={parent}>
+          <SkippableNode skip={true} />
+        </DoneTrackerProvider>
+      );
+
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+      expect(node.skip).toBe(true);
+      expect(node.done).toBe(false);
+      expect(onNodeDone).not.toHaveBeenCalled();
+      expect(parent.done).toBe(false);
+      expect(onParentDone).not.toHaveBeenCalled();
+
+      // Flip skip back to false and verify the node unsets skip and becomes done
+      rerender(
+        <DoneTrackerProvider doneTracker={parent}>
+          <SkippableNode skip={false} />
+        </DoneTrackerProvider>
+      );
+
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+      expect(node.skip).toBe(false);
+      expect(node.done).toBe(true);
+      expect(onNodeDone).toHaveBeenCalledTimes(1);
+      expect(parent.done).toBe(true);
+      expect(onParentDone).toHaveBeenCalledTimes(1);
+    });
+
+    test("cancels unsetting skip when unmounted before microtask runs", async () => {
+      let node!: NodeDoneTracker;
+
+      function SkippableNode({ skip }: { skip: boolean }) {
+        node = useNodeDoneTracker({ name: "Skippable", skip });
+        return <div>{skip ? "skipped" : "active"}</div>;
+      }
+
+      const parent = new NodeDoneTracker("Parent");
+
+      const { unmount } = render(
+        <DoneTrackerProvider doneTracker={parent}>
+          <SkippableNode skip={false} />
+        </DoneTrackerProvider>
+      );
+
+      const onNodeDone = vi.fn();
+      node.addEventListener("done", onNodeDone);
+
+      expect(node.skip).toBe(true);
+      expect(node.done).toBe(false);
+
+      unmount();
+
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+      expect(node.skip).toBe(true);
+      expect(node.done).toBe(false);
+      expect(onNodeDone).not.toHaveBeenCalled();
+      expect(node.aborted).toBe(true);
+    });
+
+    test("cancels unsetting skip when doneTracker changes before microtask runs", async () => {
+      let currentNode!: NodeDoneTracker;
+
+      function NamedNode({ name }: { name: string }) {
+        currentNode = useNodeDoneTracker({ name, skip: false });
+        return <div>{name}</div>;
+      }
+
+      const parent = new NodeDoneTracker("Parent");
+
+      const { rerender } = render(
+        <DoneTrackerProvider doneTracker={parent}>
+          <NamedNode name="First" />
+        </DoneTrackerProvider>
+      );
+
+      const firstNode = currentNode;
+      const onFirstDone = vi.fn();
+      firstNode.addEventListener("done", onFirstDone);
+
+      expect(firstNode.skip).toBe(true);
+      expect(firstNode.done).toBe(false);
+
+      rerender(
+        <DoneTrackerProvider doneTracker={parent}>
+          <NamedNode name="Second" />
+        </DoneTrackerProvider>
+      );
+
+      const secondNode = currentNode;
+      expect(secondNode).not.toBe(firstNode);
+
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+      expect(firstNode.skip).toBe(true);
+      expect(firstNode.done).toBe(false);
+      expect(onFirstDone).not.toHaveBeenCalled();
+      expect(firstNode.aborted).toBe(true);
+
+      expect(secondNode.skip).toBe(false);
+      expect(secondNode.done).toBe(true);
+      expect(parent.done).toBe(true);
     });
   });
 });
